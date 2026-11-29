@@ -15,3 +15,9 @@ sqlglot>=25.0.0
 pypdf>=5.0.0
 python-docx>=1.1.0
 numpy>=1.26.0
+cryptography>=42.0.0
+Pillow>=10.0.0
+onnxruntime>=1.19.0
+# For live InsightFace buffalo_l inference (local model pack):
+# opencv-python-headless>=4.10.0
+# -e ../third_party/insightface/python-package

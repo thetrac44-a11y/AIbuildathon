@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>InsightFace Lab · Kiểm thử khuôn mặt</title>
+  <style>
+    :root { font-family: Inter, "Segoe UI", Arial, sans-serif; color: #e8f0f6; background: #08131b; font-size: 16px; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 85% 0%, #173a42 0, transparent 36%), #08131b; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: wait; opacity: .65; }
+    .shell { width: min(1160px, calc(100% - 36px)); margin: 0 auto; padding: 26px 0 52px; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin-bottom: 48px; }
+    .brand { display: flex; align-items: center; gap: 13px; font-size: 18px; font-weight: 750; letter-spacing: -.025em; }
+    .mark { width: 39px; height: 39px; display: grid; place-items: center; border-radius: 11px; color: #08131b; background: #7af5c1; font-size: 22px; font-weight: 900; }
+    .local { color: #a5b9c6; font-size: 14px; border: 1px solid #2d4350; padding: 9px 13px; border-radius: 999px; white-space: nowrap; }
+    .dot { display: inline-block; width: 8px; height: 8px; margin-right: 7px; background: #72e6ae; border-radius: 50%; }
+    .eyebrow { margin: 0 0 12px; color: #7af5c1; text-transform: uppercase; letter-spacing: .17em; font-size: 13px; font-weight: 750; }
+    h1 { margin: 0; max-width: 770px; font-size: clamp(34px, 5vw, 58px); line-height: 1.08; letter-spacing: -.055em; }
+    .intro { max-width: 710px; color: #adc1ce; font-size: 18px; line-height: 1.6; margin: 20px 0 25px; }
+    .modelbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 32px; }
+    .pill { border: 1px solid #2e4650; background: #142733; border-radius: 8px; padding: 8px 11px; font-size: 14px; color: #c8d9e2; }
+    .pill strong { color: #f2fbff; font-weight: 650; }
+    .tabs { display: flex; gap: 8px; border-bottom: 1px solid #29414c; margin-bottom: 22px; }
+    .tab { color: #a6bdc9; background: transparent; border: 0; padding: 14px 19px 16px; border-bottom: 3px solid transparent; font-weight: 700; }
+    .tab[aria-selected="true"] { color: #7af5c1; border-bottom-color: #7af5c1; }
+    .panel { border: 1px solid #29414c; background: #10222d; border-radius: 18px; padding: 26px; box-shadow: 0 22px 60px #020b1166; }
+    .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; margin-bottom: 24px; }
+    h2 { font-size: 24px; letter-spacing: -.025em; margin: 0 0 7px; }
+    h3 { margin: 0 0 7px; font-size: 17px; }
+    .muted { color: #a6bdc9; line-height: 1.5; margin: 0; }
+    .entry { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(260px, .8fr); gap: 20px; }
+    .dropzone { min-height: 316px; border: 1.5px dashed #4c6973; border-radius: 14px; background: #0b1a24; display: grid; place-items: center; overflow: hidden; position: relative; }
+    .dropzone.dragging { border-color: #7af5c1; background: #183934; }
+    .dropzone img { width: 100%; height: 100%; max-height: 460px; object-fit: contain; display: block; }
+    .empty { text-align: center; padding: 28px; color: #b6cbd5; }
+    .empty-icon { display: grid; place-items: center; margin: 0 auto 14px; width: 55px; height: 55px; border-radius: 15px; background: #1e3940; color: #7af5c1; font-size: 28px; }
+    .empty strong { display: block; color: #eef8fa; margin-bottom: 7px; }
+    .empty span { font-size: 14px; }
+    .controls { display: flex; flex-direction: column; justify-content: center; gap: 12px; }
+    .controls p { color: #a9bec9; line-height: 1.5; margin: 0 0 7px; }
+    .btn { border: 1px solid #45616c; border-radius: 10px; color: #e9f4f6; background: #1a3440; padding: 12px 15px; min-height: 47px; font-weight: 690; text-align: center; transition: background .15s, transform .15s; }
+    .btn:hover:not(:disabled) { background: #264852; transform: translateY(-1px); }
+    .btn.primary { color: #092018; background: #7af5c1; border-color: #7af5c1; }
+    .btn.primary:hover:not(:disabled) { background: #a2ffd7; }
+    .btn.ghost { background: transparent; color: #b7ced7; }
+    .btn.small { padding: 9px 12px; min-height: 38px; font-size: 14px; }
+    .divider { border: 0; border-top: 1px solid #2c4651; margin: 8px 0; }
+    .notice { margin-top: 18px; border: 1px solid #36505c; border-radius: 10px; background: #152d38; padding: 12px 15px; color: #bcd0d8; font-size: 14px; line-height: 1.5; }
+    .feedback { min-height: 22px; margin: 18px 0 0; color: #b7d7e1; font-weight: 600; }
+    .feedback.error { color: #ffaca9; }
+    .result { margin-top: 24px; border-top: 1px solid #2b4550; padding-top: 23px; }
+    .result-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
+    .result-heading h3 { font-size: 21px; }
+    .result-image { width: 100%; max-height: 650px; object-fit: contain; border-radius: 12px; background: #091721; border: 1px solid #2d4650; }
+    .faces { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 12px; margin-top: 15px; }
+    .face-card { border: 1px solid #304c55; border-radius: 10px; padding: 14px; background: #17313b; }
+    .face-card strong { display: block; margin-bottom: 10px; }
+    .face-card p { margin: 5px 0; color: #b6cbd2; font-size: 14px; }
+    .face-card b { color: #f2f7f7; font-weight: 650; }
+    .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 17px; }
+    .compare-card { border: 1px solid #314b56; border-radius: 13px; padding: 16px; background: #0b1b25; }
+    .compare-card .dropzone { min-height: 235px; margin: 13px 0; }
+    .compare-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .compare-actions .btn { flex: 1 1 145px; }
+    .compare-submit { display: flex; flex-wrap: wrap; align-items: center; gap: 15px; margin-top: 18px; }
+    .score { margin: 0; font-size: clamp(38px, 6vw, 68px); font-weight: 750; letter-spacing: -.06em; color: #7af5c1; }
+    .score-note { color: #b7ccd3; line-height: 1.55; max-width: 690px; }
+    .compare-result-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 20px; }
+    .compare-result-grid img { width: 100%; border: 1px solid #33515a; border-radius: 10px; }
+    footer { color: #839da9; margin: 24px 2px 0; font-size: 14px; line-height: 1.5; }
+    dialog { border: 1px solid #46606a; border-radius: 17px; background: #10232d; color: #eaf5f6; padding: 24px; width: min(700px, calc(100% - 26px)); box-shadow: 0 30px 90px #000b; }
+    dialog::backdrop { background: #031016d9; }
+    dialog header { display: flex; justify-content: space-between; gap: 10px; align-items: start; }
+    dialog video { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: #061117; border: 1px solid #31515b; border-radius: 10px; margin: 19px 0; transform: scaleX(-1); }
+    dialog .camera-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+    dialog .feedback { margin: 8px 0; }
+    [hidden] { display: none !important; }
+    @media (max-width: 760px) { .topbar { margin-bottom: 31px; } .entry, .compare-grid, .compare-result-grid { grid-template-columns: 1fr; } .panel { padding: 18px; } .dropzone { min-height: 250px; } .controls { display: grid; grid-template-columns: 1fr 1fr; } .controls p, .controls .divider, .controls .primary { grid-column: 1 / -1; } .local { font-size: 13px; } }
+    @media (max-width: 430px) { .shell { width: min(100% - 24px, 1160px); } .brand { font-size: 16px; } .local { display: none; } .controls { grid-template-columns: 1fr; } .controls p, .controls .divider, .controls .primary { grid-column: auto; } }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <div class="topbar">
+      <div class="brand"><div class="mark" aria-hidden="true">I</div><span>InsightFace Lab</span></div>
+      <div class="local"><span class="dot"></span>Chạy cục bộ trên máy bạn</div>
+    </div>
+
+    <p class="eyebrow">Giao diện kiểm thử độc lập</p>
+    <h1>Nhìn thấy kết quả nhận diện khuôn mặt ngay trên ảnh.</h1>
+    <p class="intro">Chụp từ webcam hoặc chọn ảnh để xem khuôn mặt được khoanh vùng. Bạn cũng có thể so sánh hai ảnh có một khuôn mặt.</p>
+    <div class="modelbar" aria-live="polite">
+      <span class="pill">Model: <strong id="modelName">Đang kiểm tra…</strong></span>
+      <span class="pill">Xử lý: <strong id="providerName">—</strong></span>
+      <span class="pill">Trạng thái: <strong id="modelStatus">Đang kết nối</strong></span>
+    </div>
+
+    <div class="tabs" role="tablist" aria-label="Chế độ kiểm thử">
+      <button class="tab" id="tabAnalyze" type="button" role="tab" aria-controls="panelAnalyze" aria-selected="true">Phát hiện khuôn mặt</button>
+      <button class="tab" id="tabCompare" type="button" role="tab" aria-controls="panelCompare" aria-selected="false">So sánh hai ảnh</button>
+    </div>
+
+    <section class="panel" id="panelAnalyze" role="tabpanel" aria-labelledby="tabAnalyze">
+      <div class="panel-head"><div><h2>Thử với một ảnh</h2><p class="muted">Ảnh càng rõ mặt, đủ sáng thì kết quả càng dễ quan sát.</p></div></div>
+      <div class="entry">
+        <div class="dropzone" id="dropAnalyze">
+          <div class="empty" id="emptyAnalyze"><div class="empty-icon" aria-hidden="true">▣</div><strong>Ảnh của bạn sẽ hiện ở đây</strong><span>Chọn ảnh, kéo thả, chụp webcam hoặc dùng ảnh mẫu</span></div>
+          <img id="previewAnalyze" alt="Ảnh được chọn để phát hiện khuôn mặt" hidden>
+        </div>
+        <div class="controls">
+          <p>Chọn cách đưa ảnh vào thử nghiệm</p>
+          <button class="btn" type="button" data-upload="analyze">Chọn ảnh từ máy</button>
+          <button class="btn" type="button" data-camera="analyze">Chụp bằng webcam</button>
+          <button class="btn ghost" type="button" id="sampleAnalyze">Dùng ảnh mẫu 6 mặt</button>
+          <hr class="divider">
+          <button class="btn primary" type="button" id="analyzeButton">Phân tích ảnh</button>
+        </div>
+      </div>
+      <p class="notice">Ảnh chỉ được gửi tới máy chủ InsightFace trên chính máy này và xử lý trong bộ nhớ. Giao diện không lưu ảnh hoặc embedding.</p>
+      <p class="feedback" id="analyzeFeedback" role="status" aria-live="polite"></p>
+      <div class="result" id="analyzeResult" hidden>
+        <div class="result-heading"><h3 id="resultCount">Kết quả</h3><span class="muted">Khung xanh là vị trí mặt được phát hiện</span></div>
+        <img class="result-image" id="analyzeResultImage" alt="Ảnh kết quả với các khung khuôn mặt">
+        <div class="faces" id="faceCards"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="panelCompare" role="tabpanel" aria-labelledby="tabCompare" hidden>
+      <div class="panel-head"><div><h2>So sánh hai ảnh</h2><p class="muted">Mỗi ảnh cần có đúng một khuôn mặt. Kết quả là điểm cosine similarity, chưa phải kết luận danh tính.</p></div></div>
+      <div class="compare-grid">
+        <div class="compare-card">
+          <h3>Ảnh thứ nhất</h3><p class="muted">Chụp hoặc chọn ảnh rõ khuôn mặt.</p>
+          <div class="dropzone" id="dropFirst"><div class="empty" id="emptyFirst"><div class="empty-icon" aria-hidden="true">▣</div><strong>Chưa chọn ảnh</strong></div><img id="previewFirst" alt="Ảnh thứ nhất" hidden></div>
+          <div class="compare-actions"><button class="btn small" type="button" data-upload="first">Chọn ảnh</button><button class="btn small" type="button" data-camera="first">Chụp webcam</button><button class="btn small ghost" type="button" data-sample="teresa" data-target="first">Ảnh mẫu</button></div>
+        </div>
+        <div class="compare-card">
+          <h3>Ảnh thứ hai</h3><p class="muted">Có thể chụp lần nữa hoặc chọn ảnh khác.</p>
+          <div class="dropzone" id="dropSecond"><div class="empty" id="emptySecond"><div class="empty-icon" aria-hidden="true">▣</div><strong>Chưa chọn ảnh</strong></div><img id="previewSecond" alt="Ảnh thứ hai" hidden></div>
+          <div class="compare-actions"><button class="btn small" type="button" data-upload="second">Chọn ảnh</button><button class="btn small" type="button" data-camera="second">Chụp webcam</button><button class="btn small ghost" type="button" data-sample="mary" data-target="second">Ảnh mẫu</button></div>
+        </div>
+      </div>
+      <div class="compare-submit"><button class="btn primary" type="button" id="compareButton">So sánh hai ảnh</button><span class="muted">Điểm nằm trong khoảng −1 đến 1.</span></div>
+      <p class="feedback" id="compareFeedback" role="status" aria-live="polite"></p>
+      <div class="result" id="compareResult" hidden>
+        <h3>Cosine similarity</h3>
+        <p class="score" id="similarityScore"></p>
+        <p class="score-note">Điểm cao hơn cho thấy hai embedding gần nhau hơn. Chưa có ngưỡng xác thực được hiệu chỉnh cho dữ liệu của bạn, nên không dùng điểm này để tự động xác nhận danh tính.</p>
+        <div class="compare-result-grid"><img id="firstResultImage" alt="Ảnh thứ nhất với khung khuôn mặt"><img id="secondResultImage" alt="Ảnh thứ hai với khung khuôn mặt"></div>
+      </div>
+    </section>
+
+    <footer>InsightFace buffalo_l · CPU · Chỉ dùng để kiểm thử cục bộ. Ảnh và điểm so sánh không chứng minh danh tính hoặc người thật trước camera.</footer>
+  </main>
+
+  <input id="fileInput" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+  <dialog id="cameraDialog" aria-labelledby="cameraTitle">
+    <header><div><h2 id="cameraTitle">Chụp ảnh từ webcam</h2><p class="muted">Đưa khuôn mặt vào khung hình, rồi nhấn Chụp ảnh.</p></div><button class="btn small ghost" id="closeCamera" type="button" aria-label="Đóng camera">Đóng</button></header>
+    <video id="cameraVideo" autoplay playsinline muted></video>
+    <p class="feedback" id="cameraFeedback" role="status" aria-live="polite"></p>
+    <div class="camera-actions"><button class="btn primary" id="captureButton" type="button">Chụp ảnh</button></div>
+  </dialog>
+
+  <script>
+    const state = { analyze: null, first: null, second: null, activeUpload: null, activeCamera: null, stream: null };
+    const $ = id => document.getElementById(id);
+    const labels = { analyze: 'Analyze', first: 'First', second: 'Second' };
+
+    function feedback(id, message, error = false) {
+      const element = $(id);
+      element.textContent = message;
+      element.classList.toggle('error', error);
+    }
+
+    function setImage(slot, dataUrl) {
+      state[slot] = dataUrl;
+      const suffix = labels[slot];
+      $('preview' + suffix).src = dataUrl;
+      $('preview' + suffix).hidden = false;
+      $('empty' + suffix).hidden = true;
+      if (slot === 'analyze') { $('analyzeResult').hidden = true; feedback('analyzeFeedback', 'Ảnh đã sẵn sàng. Nhấn Phân tích ảnh.'); }
+      else { $('compareResult').hidden = true; feedback('compareFeedback', 'Ảnh đã sẵn sàng.'); }
+    }
+
+    function fileToDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return reject(new Error('Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.'));
+        if (file.size > 10 * 1024 * 1024) return reject(new Error('Ảnh vượt quá 10 MB.'));
+        const url = URL.createObjectURL(file);
+        const image = new Image();
+        image.onload = () => {
+          URL.revokeObjectURL(url);
+          const scale = Math.min(1, 1800 / Math.max(image.naturalWidth, image.naturalHeight));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+          canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+          canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', .9));
+        };
+        image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Không đọc được ảnh này.')); };
+        image.src = url;
+      });
+    }
+
+    async function loadFile(slot, file) {
+      try { setImage(slot, await fileToDataUrl(file)); }
+      catch (error) { feedback(slot === 'analyze' ? 'analyzeFeedback' : 'compareFeedback', error.message, true); }
+    }
+
+    document.querySelectorAll('[data-upload]').forEach(button => button.addEventListener('click', () => {
+      state.activeUpload = button.dataset.upload;
+      $('fileInput').value = '';
+      $('fileInput').click();
+    }));
+    $('fileInput').addEventListener('change', event => {
+      if (event.target.files[0] && state.activeUpload) loadFile(state.activeUpload, event.target.files[0]);
+    });
+    for (const [slot, suffix] of Object.entries(labels)) {
+      const zone = $('drop' + suffix);
+      zone.addEventListener('dragover', event => { event.preventDefault(); zone.classList.add('dragging'); });
+      zone.addEventListener('dragleave', () => zone.classList.remove('dragging'));
+      zone.addEventListener('drop', event => {
+        event.preventDefault(); zone.classList.remove('dragging');
+        if (event.dataTransfer.files[0]) loadFile(slot, event.dataTransfer.files[0]);
+      });
+    }
+
+    async function useSample(slot, name) {
+      try {
+        const response = await fetch('/sample/' + name + '.jpg');
+        if (!response.ok) throw new Error('Không tải được ảnh mẫu.');
+        setImage(slot, await fileToDataUrl(new File([await response.blob()], name + '.jpg', { type: 'image/jpeg' })));
+      } catch (error) { feedback(slot === 'analyze' ? 'analyzeFeedback' : 'compareFeedback', error.message, true); }
+    }
+    $('sampleAnalyze').addEventListener('click', () => useSample('analyze', 't1'));
+    document.querySelectorAll('[data-sample]').forEach(button => button.addEventListener('click', () => useSample(button.dataset.target, button.dataset.sample)));
+
+    function stopCamera() {
+      if (state.stream) state.stream.getTracks().forEach(track => track.stop());
+      state.stream = null;
+      $('cameraVideo').srcObject = null;
+      state.activeCamera = null;
+      if ($('cameraDialog').open) $('cameraDialog').close();
+    }
+    document.querySelectorAll('[data-camera]').forEach(button => button.addEventListener('click', async () => {
+      stopCamera();
+      state.activeCamera = button.dataset.camera;
+      feedback('cameraFeedback', 'Đang xin quyền sử dụng camera…');
+      $('captureButton').disabled = true;
+      $('cameraDialog').showModal();
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error('Trình duyệt này không hỗ trợ camera trên trang hiện tại.');
+        state.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+        $('cameraVideo').srcObject = state.stream;
+        await $('cameraVideo').play();
+        $('captureButton').disabled = false;
+        feedback('cameraFeedback', 'Camera đã sẵn sàng.');
+      } catch (error) {
+        feedback('cameraFeedback', 'Không mở được camera: ' + error.message + ' Kiểm tra quyền camera trong Windows và trình duyệt.', true);
+      }
+    }));
+    $('captureButton').addEventListener('click', () => {
+      const video = $('cameraVideo');
+      if (!state.activeCamera || !video.videoWidth) return feedback('cameraFeedback', 'Camera chưa có hình ảnh.', true);
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(1, 1800 / Math.max(video.videoWidth, video.videoHeight));
+      canvas.width = Math.round(video.videoWidth * scale);
+      canvas.height = Math.round(video.videoHeight * scale);
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      setImage(state.activeCamera, canvas.toDataURL('image/jpeg', .9));
+      stopCamera();
+    });
+    $('closeCamera').addEventListener('click', stopCamera);
+    $('cameraDialog').addEventListener('close', stopCamera);
+
+    function setTab(which) {
+      const analyze = which === 'analyze';
+      $('tabAnalyze').setAttribute('aria-selected', String(analyze));
+      $('tabCompare').setAttribute('aria-selected', String(!analyze));
+      $('panelAnalyze').hidden = !analyze;
+      $('panelCompare').hidden = analyze;
+      stopCamera();
+    }
+    $('tabAnalyze').addEventListener('click', () => setTab('analyze'));
+    $('tabCompare').addEventListener('click', () => setTab('compare'));
+
+    async function postJson(path, data) {
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Máy chủ không xử lý được yêu cầu.');
+      return result;
+    }
+    $('analyzeButton').addEventListener('click', async () => {
+      if (!state.analyze) return feedback('analyzeFeedback', 'Hãy chọn hoặc chụp ảnh trước.', true);
+      const button = $('analyzeButton'); button.disabled = true; $('analyzeResult').hidden = true;
+      feedback('analyzeFeedback', 'InsightFace đang phân tích ảnh…');
+      try {
+        const result = await postJson('/api/analyze', { image: state.analyze });
+        $('resultCount').textContent = 'Phát hiện ' + result.count + ' khuôn mặt';
+        $('analyzeResultImage').src = result.annotated_image;
+        $('faceCards').replaceChildren(...result.faces.map(face => {
+          const card = document.createElement('div'); card.className = 'face-card';
+          const title = document.createElement('strong'); title.textContent = 'Khuôn mặt ' + face.number;
+          const score = document.createElement('p'); score.innerHTML = 'Điểm phát hiện: <b></b>'; score.querySelector('b').textContent = face.score.toFixed(3);
+          const box = document.createElement('p'); box.innerHTML = 'Vị trí: <b></b>'; box.querySelector('b').textContent = face.bbox.join(', ');
+          const embedding = document.createElement('p'); embedding.innerHTML = 'Embedding: <b></b>'; embedding.querySelector('b').textContent = face.embedding_dimension + ' chiều';
+          card.append(title, score, box, embedding); return card;
+        }));
+        $('analyzeResult').hidden = false;
+        feedback('analyzeFeedback', result.count ? 'Phân tích xong.' : 'Không phát hiện khuôn mặt. Thử ảnh sáng và rõ mặt hơn.');
+      } catch (error) { feedback('analyzeFeedback', error.message, true); }
+      finally { button.disabled = false; }
+    });
+    $('compareButton').addEventListener('click', async () => {
+      if (!state.first || !state.second) return feedback('compareFeedback', 'Hãy chọn hoặc chụp đủ hai ảnh.', true);
+      const button = $('compareButton'); button.disabled = true; $('compareResult').hidden = true;
+      feedback('compareFeedback', 'InsightFace đang so sánh hai ảnh…');
+      try {
+        const result = await postJson('/api/compare', { image1: state.first, image2: state.second });
+        $('similarityScore').textContent = result.similarity.toFixed(6);
+        $('firstResultImage').src = result.first.annotated_image;
+        $('secondResultImage').src = result.second.annotated_image;
+        $('compareResult').hidden = false;
+        feedback('compareFeedback', 'So sánh xong.');
+      } catch (error) { feedback('compareFeedback', error.message, true); }
+      finally { button.disabled = false; }
+    });
+
+    fetch('/api/status').then(response => response.json()).then(status => {
+      $('modelName').textContent = status.model;
+      $('providerName').textContent = status.provider === 'CPUExecutionProvider' ? 'CPU' : status.provider;
+      $('modelStatus').textContent = status.ready ? 'Sẵn sàng' : 'Chưa sẵn sàng';
+    }).catch(() => { $('modelName').textContent = 'Không kết nối'; $('modelStatus').textContent = 'Lỗi'; });
+  </script>
+</body>
+</html>

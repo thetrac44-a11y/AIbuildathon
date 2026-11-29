@@ -9,9 +9,12 @@ from pydantic import BaseModel, Field
 
 from app.core.security import (
     AuthenticatedUser,
-    assert_department_access,
+    assert_scoped_record_access,
+    build_effective_scope_filter,
     get_db_dependency,
     require_permissions,
+    resolve_domain_effective_scope,
+    resolve_scoped_department_filter,
     write_activity_log,
 )
 from app.schemas.common import RoleEnum
@@ -25,17 +28,12 @@ class AnomalyReviewRequest(BaseModel):
     review_note: Optional[str] = Field(default=None, max_length=500)
 
 
-def _anomaly_scope_where(user: AuthenticatedUser) -> tuple[str, List[Any]]:
-    if user.role in (RoleEnum.hr, RoleEnum.executive):
-        return "1 = 1", []
-    if user.role == RoleEnum.manager:
-        return "department_id = ?", [user.department_id]
-    if user.role == RoleEnum.employee:
-        # Employee only sees their own personal anomalies (never exposes colleagues inside department R5!)
-        return "scope_type = 'employee' AND employee_id = ?", [user.employee_id]
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Quản trị hệ thống (Admin) không mặc định truy cập dữ liệu cảnh báo nghiệp vụ R1-R8.",
+def _resolve_anomaly_scope(user: AuthenticatedUser) -> str:
+    return resolve_domain_effective_scope(
+        user,
+        self_perms=("anomaly.read.self",),
+        dept_perms=("anomaly.read.department",),
+        all_perms=("anomaly.read.all",),
     )
 
 
@@ -93,12 +91,19 @@ def list_anomalies(
     ),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
-    effective_dept = assert_department_access(current_user, department_id)
-    scope_sql, scope_params = _anomaly_scope_where(current_user)
+    effective_scope = _resolve_anomaly_scope(current_user)
+    effective_dept = resolve_scoped_department_filter(current_user, effective_scope, department_id)
+    scope_sql, scope_params = build_effective_scope_filter(
+        current_user,
+        effective_scope,
+        "employee_id",
+        "department_id",
+        enforce_employee_scope_type=True,
+    )
 
     base_clauses = [scope_sql]
     base_params: List[Any] = [*scope_params]
-    if effective_dept and current_user.role in (RoleEnum.hr, RoleEnum.executive):
+    if effective_scope == "all" and effective_dept:
         base_clauses.append("department_id = ?")
         base_params.append(effective_dept)
     if period:
@@ -133,7 +138,7 @@ def list_anomalies(
     if review_status and review_status != "all":
         where_clauses.append("review_status = ?")
         params.append(review_status.lower())
-    if search and current_user.role != RoleEnum.employee:
+    if search and effective_scope != "self":
         like = f"%{search.strip()}%"
         where_clauses.append("(COALESCE(employee_id, '') LIKE ? OR COALESCE(full_name, '') LIKE ? OR COALESCE(department_name, '') LIKE ?)")
         params.extend([like, like, like])
@@ -176,25 +181,24 @@ def get_anomaly_detail(
     ),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
-    row = conn.execute("SELECT * FROM v_anomalies WHERE anomaly_id = ?", (anomaly_id,)).fetchone()
-    if not row:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy cảnh báo bất thường.")
-
-    if current_user.role == RoleEnum.employee:
-        if row["scope_type"] != "employee" or row["employee_id"] != current_user.employee_id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Bạn không có quyền xem cảnh báo này.")
-    elif current_user.role == RoleEnum.manager:
-        if row["department_id"] != current_user.department_id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Trưởng phòng chỉ được xem cảnh báo của phòng mình.")
-    elif current_user.role in (RoleEnum.hr, RoleEnum.executive):
-        if not current_user.has_permission("anomaly.read.all") and row["department_id"] != current_user.department_id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tài khoản không có quyền xem cảnh báo ngoài phòng ban.")
-    else:
+    effective_scope = _resolve_anomaly_scope(current_user)
+    if effective_scope == "none":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Quản trị hệ thống (Admin) không mặc định truy cập dữ liệu cảnh báo nghiệp vụ R1-R8.",
         )
 
+    row = conn.execute("SELECT * FROM v_anomalies WHERE anomaly_id = ?", (anomaly_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy cảnh báo bất thường.")
+
+    assert_scoped_record_access(
+        current_user,
+        effective_scope,
+        record_employee_id=row["employee_id"],
+        record_department_id=row["department_id"],
+        record_scope_type=row["scope_type"],
+    )
     return _serialize_anomaly(row, current_user)
 
 

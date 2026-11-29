@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.db.connection import is_postgres_connection
+from app.services.notification_service import notify_anomalies_detected
 
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql"
 SQL_PG_DIR = Path(__file__).resolve().parents[2] / "sql_postgres"
@@ -272,6 +273,7 @@ def run_anomaly_scan(
     inserted = 0
     updated = 0
     by_rule: Dict[str, int] = {code: 0 for code, _, _ in RULE_SQL_FILES}
+    newly_inserted_anomalies: List[Dict[str, Any]] = []
 
     sql_root = SQL_PG_DIR if is_postgres_connection(conn) else SQL_DIR
     for rule_code, anomaly_type, filename in RULE_SQL_FILES:
@@ -290,7 +292,7 @@ def run_anomaly_scan(
             ).fetchone()
 
             if existing is None:
-                conn.execute(
+                cur = conn.execute(
                     """
                     INSERT INTO anomalies (
                         employee_id, department_id, scope_type, rule_code, anomaly_type,
@@ -310,6 +312,14 @@ def run_anomaly_scan(
                         rec["dedup_key"],
                     ),
                 )
+                anom_id = cur.lastrowid
+                if anom_id is None:
+                    ref = conn.execute(
+                        "SELECT anomaly_id FROM anomalies WHERE dedup_key = ?",
+                        (rec["dedup_key"],),
+                    ).fetchone()
+                    anom_id = ref["anomaly_id"] if ref else None
+                newly_inserted_anomalies.append({**rec, "anomaly_id": anom_id})
                 inserted += 1
             else:
                 # Preserve human review_status (confirmed/dismissed), only refresh evidence/severity
@@ -324,6 +334,8 @@ def run_anomaly_scan(
                 updated += 1
 
     conn.commit()
+    if newly_inserted_anomalies:
+        notify_anomalies_detected(conn, newly_inserted_anomalies)
     return {
         "period": period or "all",
         "inserted": inserted,

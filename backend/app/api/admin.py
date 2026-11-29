@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 import sqlite3
+import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.core.config import settings
@@ -11,16 +13,20 @@ from app.core.security import (
     AuthenticatedUser,
     assert_department_access,
     assert_employee_access,
+    assert_scoped_record_access,
     begin_write_transaction,
+    build_effective_scope_filter,
     build_scope_filter,
     get_current_user,
     get_db_dependency,
     hash_password,
     require_permissions,
+    resolve_domain_effective_scope,
+    resolve_scoped_department_filter,
     sync_user_role_mapping,
     write_activity_log,
 )
-from app.db.connection import is_postgres_connection
+from app.db.connection import DB_INTEGRITY_ERRORS, is_postgres_connection
 from app.schemas.auth import (
     AccountCreateRequest,
     AccountUpdateRequest,
@@ -29,10 +35,95 @@ from app.schemas.auth import (
 )
 from app.schemas.common import RoleEnum
 from app.services.metrics_service import compute_attendance_rates
+from app.services.notification_service import notify_account_created
 
 router = APIRouter(prefix="/api", tags=["dashboard-and-admin"])
 
 TECHNICAL_AUDIT_ACTIONS = ("update_system_config", "update_role_permissions", "manage_kiosk_device")
+_EMP_ID_NUM_PATTERN = re.compile(r"^NV(\d+)$", re.IGNORECASE)
+_ELIGIBLE_MANAGER_ROLES = ("manager", "hr", "executive")
+
+
+def _compute_next_employee_id(conn: sqlite3.Connection) -> Tuple[str, int]:
+    """Compute the next sequential NVxxx employee_id, skipping any pre-existing code."""
+    rows = conn.execute("SELECT employee_id FROM employees").fetchall()
+    existing_upper = set()
+    max_num = 0
+    for r in rows:
+        code = str(r["employee_id"] or "").strip().upper()
+        if code:
+            existing_upper.add(code)
+            m = _EMP_ID_NUM_PATTERN.match(code)
+            if m:
+                num = int(m.group(1))
+                if num > max_num:
+                    max_num = num
+
+    next_num = max_num + 1
+    candidate = f"NV{next_num:03d}"
+    while candidate in existing_upper or conn.execute(
+        "SELECT 1 FROM employees WHERE employee_id = ?", (candidate,)
+    ).fetchone():
+        next_num += 1
+        candidate = f"NV{next_num:03d}"
+    return candidate, next_num
+
+
+def _acquire_employee_id_allocation_lock(conn: sqlite3.Connection) -> None:
+    """Serialize concurrent employee_id allocation safely on both PostgreSQL and SQLite.
+
+    - PostgreSQL: transaction-scoped advisory lock (auto-released on commit/rollback; zero DDL).
+    - SQLite: BEGIN IMMEDIATE acquires RESERVED write lock across all concurrent connections.
+    """
+    if is_postgres_connection(conn):
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('hr_attendance_employees_next_id'))")
+    else:
+        begin_write_transaction(conn)
+
+
+def _validate_direct_manager(
+    conn: sqlite3.Connection,
+    manager_id: Optional[str],
+    self_employee_id: str,
+) -> Optional[str]:
+    """Validate direct manager exists, is active, not self, not locked, and not technical Admin."""
+    if not manager_id:
+        return None
+    mgr_id = manager_id.strip().upper()
+    if not mgr_id:
+        return None
+    if mgr_id == self_employee_id.strip().upper():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nhân viên không thể tự làm quản lý trực tiếp của chính mình.",
+        )
+    mgr = conn.execute(
+        """
+        SELECT e.employee_id, e.employment_status, e.role, u.is_active AS account_active
+        FROM employees e
+        LEFT JOIN users u ON u.employee_id = e.employee_id
+        WHERE e.employee_id = ?
+        """,
+        (mgr_id,),
+    ).fetchone()
+    if not mgr:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quản lý trực tiếp không tồn tại.")
+    if mgr["employment_status"] != "active":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Không thể chọn nhân sự đã nghỉ việc hoặc ngừng hoạt động làm quản lý trực tiếp.",
+        )
+    if mgr["account_active"] is not None and int(mgr["account_active"]) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Không thể chọn nhân sự có tài khoản đang bị khóa làm quản lý trực tiếp.",
+        )
+    if mgr["role"] == RoleEnum.admin.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Không thể chọn tài khoản Quản trị kỹ thuật (Admin) làm quản lý trực tiếp nghiệp vụ.",
+        )
+    return mgr_id
 
 
 def _count_active_accounts_by_role(
@@ -409,24 +500,26 @@ def list_employees(
             detail="Chức năng xem danh sách nhân viên không bật cho Trưởng phòng.",
         )
 
-    # Unconditionally enforce server-side RBAC scope filter (blocks Admin with 403, scopes Manager to own dept)
-    scope_sql, scope_params = build_scope_filter(current_user, "e.employee_id", "e.department_id")
-    effective_dept = assert_department_access(current_user, department_id)
-    can_read_company_all = current_user.role in (RoleEnum.hr, RoleEnum.executive) and current_user.has_any_permission(
-        "employee.read.all", "employee.manage"
+    # Unconditionally enforce server-side RBAC effective scope (role ∩ permissions)
+    effective_scope = resolve_domain_effective_scope(
+        current_user,
+        dept_perms=("employee.read.department",),
+        all_perms=("employee.read.all", "employee.manage"),
+    )
+    effective_dept = resolve_scoped_department_filter(current_user, effective_scope, department_id)
+    scope_sql, scope_params = build_effective_scope_filter(
+        current_user,
+        effective_scope,
+        "e.employee_id",
+        "e.department_id",
     )
 
     where_clauses = [scope_sql]
     params: List[Any] = [*scope_params]
 
-    if can_read_company_all:
-        if effective_dept:
-            where_clauses.append("e.department_id = ?")
-            params.append(effective_dept)
-    elif current_user.role in (RoleEnum.hr, RoleEnum.executive):
-        # If HR/Executive only holds department-level read permission, restrict to own department
+    if effective_scope == "all" and effective_dept:
         where_clauses.append("e.department_id = ?")
-        params.append(current_user.department_id)
+        params.append(effective_dept)
     if employment_status and employment_status != "all":
         where_clauses.append("e.employment_status = ?")
         params.append(employment_status)
@@ -477,13 +570,134 @@ def list_employees(
     return {"total": len(items), "can_edit": current_user.has_permission("employee.manage"), "items": items}
 
 
+@router.get("/employees/next-id")
+def get_next_employee_id(
+    current_user: AuthenticatedUser = Depends(require_permissions("employee.manage")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    """Preview next sequential NVxxx code for HR employee creation form."""
+    effective_scope = resolve_domain_effective_scope(
+        current_user,
+        all_perms=("employee.manage",),
+    )
+    if effective_scope == "none":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản hiện tại không có quyền cấp mã nhân viên mới.",
+        )
+    next_id, next_num = _compute_next_employee_id(conn)
+    return {
+        "next_employee_id": next_id,
+        "prefix": "NV",
+        "next_number": next_num,
+        "auto_assigned": True,
+    }
+
+
+@router.get("/employees/managers")
+def list_eligible_managers(
+    department_id: Optional[str] = Query(default=None),
+    exclude_employee_id: Optional[str] = Query(default=None),
+    current_user: AuthenticatedUser = Depends(
+        require_permissions("employee.manage", "employee.read.department", "employee.read.all")
+    ),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    """Return active eligible direct managers (manager/hr/executive with active accounts), RBAC-scoped."""
+    if current_user.role == RoleEnum.employee:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Nhân viên không có quyền truy cập danh sách quản lý trực tiếp.",
+        )
+    if current_user.role == RoleEnum.manager and not settings.allow_manager_employee_read:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chức năng xem danh sách quản lý không bật cho Trưởng phòng.",
+        )
+
+    effective_scope = resolve_domain_effective_scope(
+        current_user,
+        dept_perms=("employee.read.department",),
+        all_perms=("employee.read.all", "employee.manage"),
+    )
+    effective_dept = resolve_scoped_department_filter(current_user, effective_scope, department_id)
+    scope_sql, scope_params = build_effective_scope_filter(
+        current_user,
+        effective_scope,
+        "e.employee_id",
+        "e.department_id",
+    )
+
+    role_placeholders = ", ".join("?" for _ in _ELIGIBLE_MANAGER_ROLES)
+    where_clauses = [
+        scope_sql,
+        "e.employment_status = 'active'",
+        f"e.role IN ({role_placeholders})",
+        "(u.user_id IS NULL OR u.is_active = 1)",
+    ]
+    params: List[Any] = [*scope_params, *_ELIGIBLE_MANAGER_ROLES]
+
+    if effective_scope == "all" and effective_dept:
+        where_clauses.append("e.department_id = ?")
+        params.append(effective_dept)
+
+    if exclude_employee_id and exclude_employee_id.strip():
+        where_clauses.append("e.employee_id != ?")
+        params.append(exclude_employee_id.strip().upper())
+
+    rows = conn.execute(
+        f"""
+        SELECT
+            e.employee_id,
+            e.full_name,
+            e.position,
+            e.department_id,
+            d.name AS department_name,
+            e.role
+        FROM employees e
+        JOIN departments d ON d.department_id = e.department_id
+        LEFT JOIN users u ON u.employee_id = e.employee_id
+        WHERE {' AND '.join(where_clauses)}
+        ORDER BY
+            CASE e.role WHEN 'manager' THEN 1 WHEN 'executive' THEN 2 WHEN 'hr' THEN 3 ELSE 4 END,
+            d.name ASC,
+            e.employee_id ASC
+        """,
+        params,
+    ).fetchall()
+
+    items = [dict(r) for r in rows]
+    return {"total": len(items), "items": items}
+
+
 @router.get("/employees/{employee_id}")
 def get_employee_detail(
     employee_id: str,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(
+        require_permissions("profile.read.self", "employee.read.department", "employee.read.all", "employee.manage")
+    ),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ):
-    assert_employee_access(conn, current_user, employee_id)
+    is_self_lookup = employee_id == current_user.employee_id
+    if not is_self_lookup:
+        if current_user.role == RoleEnum.manager and not settings.allow_manager_employee_read:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Chức năng xem hồ sơ nhân viên không bật cho Trưởng phòng.",
+            )
+        effective_scope = resolve_domain_effective_scope(
+            current_user,
+            dept_perms=("employee.read.department",),
+            all_perms=("employee.read.all", "employee.manage"),
+        )
+        if effective_scope in ("none", "self"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bạn không có quyền truy cập hồ sơ của nhân viên khác.",
+            )
+    else:
+        effective_scope = "self"
+
     row = conn.execute(
         """
         SELECT
@@ -499,6 +713,13 @@ def get_employee_detail(
     ).fetchone()
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy nhân viên.")
+    if not is_self_lookup:
+        assert_scoped_record_access(
+            current_user,
+            effective_scope,
+            record_employee_id=row["employee_id"],
+            record_department_id=row["department_id"],
+        )
     return dict(row)
 
 
@@ -508,58 +729,146 @@ def create_employee(
     current_user: AuthenticatedUser = Depends(require_permissions("employee.manage")),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ):
-    # HR MUST NOT create admin or executive roles (only Admin can assign privileged system/executive roles)
+    effective_scope = resolve_domain_effective_scope(
+        current_user,
+        all_perms=("employee.manage",),
+    )
+    if effective_scope == "none":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản hiện tại không có quyền tạo hồ sơ nhân viên nghiệp vụ.",
+        )
+
+    # HR MUST NOT create admin or executive roles (only Admin with role.manage can assign privileged roles)
     if payload.role.value in PRIVILEGED_SYSTEM_ROLES and not current_user.has_permission("role.manage"):
+        write_activity_log(
+            conn,
+            actor_user_id=current_user.user_id,
+            action="deny_privileged_employee_create",
+            entity_type="employee",
+            entity_id=payload.employee_id or "AUTO",
+            before_obj={"actor_role": current_user.role.value},
+            after_obj={"denied": True, "attempted_role": payload.role.value},
+        )
+        conn.commit()
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Nhân sự (HR) không được phép gán vai trò Quản trị hệ thống (admin) hoặc Cấp lãnh đạo (executive).",
         )
 
-    emp_id = payload.employee_id.strip().upper()
-    exists = conn.execute("SELECT 1 FROM employees WHERE employee_id = ?", (emp_id,)).fetchone()
-    if exists:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Mã nhân viên {emp_id} đã tồn tại.")
+    is_auto_generated = payload.employee_id is None
+    max_attempts = 6
+    last_emp_id = payload.employee_id or ""
 
-    dept = conn.execute("SELECT 1 FROM departments WHERE department_id = ?", (payload.department_id,)).fetchone()
-    if not dept:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Phòng ban không hợp lệ.")
+    for attempt in range(max_attempts):
+        try:
+            _acquire_employee_id_allocation_lock(conn)
 
-    if payload.manager_id:
-        mgr = conn.execute("SELECT 1 FROM employees WHERE employee_id = ?", (payload.manager_id,)).fetchone()
-        if not mgr:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quản lý trực tiếp không tồn tại.")
+            if is_auto_generated:
+                emp_id, _ = _compute_next_employee_id(conn)
+            else:
+                emp_id = str(payload.employee_id).strip().upper()
+                exists = conn.execute("SELECT 1 FROM employees WHERE employee_id = ?", (emp_id,)).fetchone()
+                if exists:
+                    conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Mã nhân viên {emp_id} đã tồn tại.",
+                    )
+            last_emp_id = emp_id
 
-    email = payload.email.strip().lower() if payload.email else f"{emp_id.lower()}@company.vn"
-    conn.execute(
-        """
-        INSERT INTO employees (
-            employee_id, full_name, department_id, position, manager_id,
-            start_date, annual_leave_balance, role, employment_status, email, phone
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-        """,
-        (
-            emp_id,
-            payload.full_name.strip(),
-            payload.department_id,
-            payload.position.strip(),
-            payload.manager_id,
-            payload.start_date,
-            payload.annual_leave_balance,
-            payload.role.value,
-            email,
-            payload.phone,
-        ),
+            dept = conn.execute(
+                "SELECT 1 FROM departments WHERE department_id = ?",
+                (payload.department_id,),
+            ).fetchone()
+            if not dept:
+                conn.rollback()
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Phòng ban không hợp lệ.")
+
+            validated_manager_id = _validate_direct_manager(conn, payload.manager_id, emp_id)
+
+            email = payload.email.strip().lower() if payload.email else f"{emp_id.lower()}@company.vn"
+            email_exists = conn.execute(
+                "SELECT 1 FROM employees WHERE LOWER(email) = ?",
+                (email,),
+            ).fetchone()
+            if email_exists:
+                conn.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Email {email} đã được sử dụng bởi nhân viên khác.",
+                )
+
+            conn.execute(
+                """
+                INSERT INTO employees (
+                    employee_id, full_name, department_id, position, manager_id,
+                    start_date, annual_leave_balance, role, employment_status, email, phone
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+                """,
+                (
+                    emp_id,
+                    payload.full_name.strip(),
+                    payload.department_id,
+                    payload.position.strip(),
+                    validated_manager_id,
+                    payload.start_date,
+                    payload.annual_leave_balance,
+                    payload.role.value,
+                    email,
+                    payload.phone,
+                ),
+            )
+            audit_after = {
+                **payload.model_dump(mode="json"),
+                "employee_id": emp_id,
+                "manager_id": validated_manager_id,
+                "email": email,
+                "auto_generated": is_auto_generated,
+            }
+            write_activity_log(
+                conn,
+                actor_user_id=current_user.user_id,
+                action="create_employee",
+                entity_type="employee",
+                entity_id=emp_id,
+                after_obj=audit_after,
+            )
+            conn.commit()
+            return {"status": "ok", "employee_id": emp_id, "auto_generated": is_auto_generated}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except DB_INTEGRITY_ERRORS:
+            conn.rollback()
+            if payload.email:
+                cand_email = payload.email.strip().lower()
+                if conn.execute("SELECT 1 FROM employees WHERE LOWER(email) = ?", (cand_email,)).fetchone():
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Email {cand_email} đã được sử dụng bởi nhân viên khác.",
+                    )
+            if is_auto_generated and attempt < max_attempts - 1:
+                time.sleep(0.02 * (attempt + 1))
+                continue
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Mã nhân viên {last_emp_id} đã tồn tại hoặc xung đột khi tạo đồng thời. Vui lòng thử lại.",
+            )
+        except sqlite3.OperationalError as exc:
+            conn.rollback()
+            if "locked" in str(exc).lower() and attempt < max_attempts - 1:
+                time.sleep(0.03 * (attempt + 1))
+                continue
+            raise
+        except Exception:
+            conn.rollback()
+            raise
+
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Không thể cấp mã nhân viên duy nhất do tranh chấp đồng thời. Vui lòng thử lại.",
     )
-    write_activity_log(
-        conn,
-        actor_user_id=current_user.user_id,
-        action="create_employee",
-        entity_type="employee",
-        entity_id=emp_id,
-        after_obj=payload.model_dump(mode="json"),
-    )
-    conn.commit()
-    return {"status": "ok", "employee_id": emp_id}
 
 
 @router.patch("/employees/{employee_id}")
@@ -570,11 +879,6 @@ def update_employee(
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ):
     updates = payload.model_dump(exclude_unset=True, mode="json")
-    if not updates:
-        exists = conn.execute("SELECT 1 FROM employees WHERE employee_id = ?", (employee_id,)).fetchone()
-        if not exists:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy nhân viên.")
-        return {"status": "ok", "employee_id": employee_id}
 
     begin_write_transaction(conn)
     try:
@@ -589,20 +893,59 @@ def update_employee(
 
         before_dict = dict(existing)
 
-        # HR cannot modify admin/executive role or escalate any employee to admin/executive
-        if not current_user.has_permission("role.manage"):
-            if "role" in updates and updates["role"] in PRIVILEGED_SYSTEM_ROLES:
+        # BUG-02: Unconditionally block HR (callers without role.manage) from modifying ANY field
+        # of an Admin or Executive employee profile, and audit-log the denied attempt.
+        if before_dict["role"] in PRIVILEGED_SYSTEM_ROLES and not current_user.has_permission("role.manage"):
+            conn.rollback()
+            write_activity_log(
+                conn,
+                actor_user_id=current_user.user_id,
+                action="deny_privileged_employee_update",
+                entity_type="employee",
+                entity_id=employee_id,
+                before_obj={"target_role": before_dict["role"], "actor_role": current_user.role.value},
+                after_obj={
+                    "denied": True,
+                    "reason": "hr_cannot_modify_privileged_employee",
+                    "attempted_fields": sorted(updates.keys()),
+                },
+            )
+            conn.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Nhân sự (HR) không có quyền chỉnh sửa hồ sơ nhân sự thuộc vai trò Admin hoặc Executive.",
+            )
+
+        # BUG-02 Req #5: Role changes are forbidden via employee profile PATCH outside account governance.
+        # Keep unchanged same-role values as no-op for backward compatibility with existing edit modal.
+        if "role" in updates:
+            requested_role = updates["role"]
+            if requested_role == before_dict["role"]:
+                updates.pop("role", None)
+            else:
                 conn.rollback()
+                write_activity_log(
+                    conn,
+                    actor_user_id=current_user.user_id,
+                    action="deny_employee_role_change",
+                    entity_type="employee",
+                    entity_id=employee_id,
+                    before_obj={"current_role": before_dict["role"], "actor_role": current_user.role.value},
+                    after_obj={
+                        "denied": True,
+                        "reason": "role_change_outside_account_management",
+                        "attempted_role": requested_role,
+                    },
+                )
+                conn.commit()
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Nhân sự (HR) không có quyền nâng quyền lên vai trò Admin hoặc Executive.",
+                    detail="Không cho phép thay đổi vai trò (role) qua API hồ sơ nhân viên. Vui lòng thực hiện qua luồng Quản trị tài khoản.",
                 )
-            if before_dict["role"] in PRIVILEGED_SYSTEM_ROLES and ("role" in updates or "employment_status" in updates):
-                conn.rollback()
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Nhân sự (HR) không có quyền thay đổi vai trò hoặc trạng thái tài khoản Admin/Executive.",
-                )
+
+        if not updates:
+            conn.rollback()
+            return {"status": "ok", "employee_id": employee_id, "employee": before_dict}
 
         linked_user = conn.execute(
             f"SELECT user_id, is_active FROM users WHERE employee_id = ?{emp_lock_suffix}",
@@ -630,14 +973,12 @@ def update_employee(
                 conn.rollback()
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Phòng ban không hợp lệ.")
 
-        if "manager_id" in updates and updates["manager_id"]:
-            if updates["manager_id"] == employee_id:
+        if "manager_id" in updates:
+            try:
+                updates["manager_id"] = _validate_direct_manager(conn, updates["manager_id"], employee_id)
+            except HTTPException:
                 conn.rollback()
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Nhân viên không thể tự quản lý chính mình.")
-            mgr = conn.execute("SELECT 1 FROM employees WHERE employee_id = ?", (updates["manager_id"],)).fetchone()
-            if not mgr:
-                conn.rollback()
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quản lý trực tiếp không tồn tại.")
+                raise
 
         set_clauses = [f"{col} = ?" for col in updates.keys()]
         values = list(updates.values()) + [employee_id]
@@ -762,7 +1103,7 @@ def create_account(
 ):
     is_system_admin = current_user.has_permission("account.manage")
     username = payload.username.strip().lower()
-    emp = conn.execute("SELECT employee_id, role FROM employees WHERE employee_id = ?", (payload.employee_id,)).fetchone()
+    emp = conn.execute("SELECT employee_id, full_name, role FROM employees WHERE employee_id = ?", (payload.employee_id,)).fetchone()
     if not emp:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy nhân viên để liên kết tài khoản.")
 
@@ -800,6 +1141,16 @@ def create_account(
         after_obj={"username": username, "employee_id": payload.employee_id, "role": target_role},
     )
     conn.commit()
+    notify_account_created(
+        conn,
+        new_user_id=user_id,
+        username=username,
+        employee_id=payload.employee_id,
+        employee_name=str(emp["full_name"] or payload.employee_id),
+        role_code=target_role,
+        actor_user_id=current_user.user_id,
+        actor_name=current_user.full_name,
+    )
     return {"status": "ok", "user_id": user_id, "username": username, "employee_id": payload.employee_id, "role": target_role}
 
 

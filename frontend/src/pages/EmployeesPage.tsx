@@ -1,5 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Eye, Lock, Pencil, Plus, Power, UserPlus, Users, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Eye,
+  Info,
+  Lock,
+  Pencil,
+  Plus,
+  Power,
+  ShieldCheck,
+  Sparkles,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { hasAnyPermission, hasPermission } from '../config/navigation';
 import { apiFetch, ApiError } from '../lib/api';
@@ -11,6 +24,17 @@ import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
 import { UserRole } from '../types/navigation';
+import {
+  ALL_POSITION_SUGGESTIONS,
+  AssignableBusinessRole,
+  findRecommendedManager,
+  formatManagerOptionLabel,
+  HR_ASSIGNABLE_ROLES,
+  ManagerOption,
+  POSITION_SUGGESTIONS_BY_DEPT,
+  ROLE_METADATA,
+  suggestRoleFromPosition,
+} from '../utils/employeeFormHelpers';
 
 interface DepartmentItem {
   department_id: string;
@@ -43,7 +67,7 @@ interface EmployeeFormState {
   manager_id: string;
   start_date: string;
   annual_leave_balance: number;
-  role: 'employee' | 'manager' | 'hr';
+  role: UserRole;
   email: string;
   phone: string;
 }
@@ -59,14 +83,6 @@ const INITIAL_FORM: EmployeeFormState = {
   role: 'employee',
   email: '',
   phone: '',
-};
-
-const ROLE_LABEL: Record<string, string> = {
-  employee: 'Nhân viên',
-  manager: 'Trưởng phòng',
-  hr: 'HR',
-  executive: 'Cấp lãnh đạo',
-  admin: 'Quản trị hệ thống',
 };
 
 export const EmployeesPage: React.FC = () => {
@@ -89,6 +105,12 @@ export const EmployeesPage: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<EmployeeFormState>(INITIAL_FORM);
   const [submitting, setSubmitting] = useState<boolean>(false);
+
+  // Sprint 2: Auto-ID & Direct Managers state
+  const [loadingNextId, setLoadingNextId] = useState<boolean>(false);
+  const [managers, setManagers] = useState<ManagerOption[]>([]);
+  const [loadingManagers, setLoadingManagers] = useState<boolean>(false);
+  const [managerManuallyChanged, setManagerManuallyChanged] = useState<boolean>(false);
 
   // Deactivate / Reactivate Confirm Modal
   const [toggleTarget, setToggleTarget] = useState<EmployeeRow | null>(null);
@@ -130,17 +152,52 @@ export const EmployeesPage: React.FC = () => {
     return () => clearTimeout(timer);
   }, [loadEmployees]);
 
-  const openCreateModal = () => {
+  const fetchEligibleManagers = useCallback(async (excludeEmpId?: string | null): Promise<ManagerOption[]> => {
+    setLoadingManagers(true);
+    try {
+      const qs = new URLSearchParams();
+      if (excludeEmpId) qs.set('exclude_employee_id', excludeEmpId);
+      const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+      const res = await apiFetch<{ items: ManagerOption[] }>(`/employees/managers${queryStr}`);
+      const list = res.items || [];
+      setManagers(list);
+      return list;
+    } catch {
+      setManagers([]);
+      return [];
+    } finally {
+      setLoadingManagers(false);
+    }
+  }, []);
+
+  const openCreateModal = async () => {
+    const defaultDept = departments[0]?.department_id || 'DEPT_TECH';
     setEditingId(null);
+    setManagerManuallyChanged(false);
     setForm({
       ...INITIAL_FORM,
-      department_id: departments[0]?.department_id || 'DEPT_TECH',
+      department_id: defaultDept,
     });
     setModalOpen(true);
+
+    setLoadingNextId(true);
+    const [nextRes, mgrList] = await Promise.all([
+      apiFetch<{ next_employee_id: string }>('/employees/next-id').catch(() => null),
+      fetchEligibleManagers(null),
+    ]);
+    setLoadingNextId(false);
+
+    const recommendedMgr = findRecommendedManager(mgrList, defaultDept, 'employee', nextRes?.next_employee_id);
+    setForm((prev) => ({
+      ...prev,
+      employee_id: nextRes?.next_employee_id || prev.employee_id,
+      manager_id: recommendedMgr ? recommendedMgr.employee_id : prev.manager_id,
+    }));
   };
 
-  const openEditModal = (emp: EmployeeRow) => {
+  const openEditModal = async (emp: EmployeeRow) => {
     setEditingId(emp.employee_id);
+    setManagerManuallyChanged(true);
     setForm({
       employee_id: emp.employee_id,
       full_name: emp.full_name,
@@ -149,11 +206,64 @@ export const EmployeesPage: React.FC = () => {
       manager_id: emp.manager_id || '',
       start_date: emp.start_date,
       annual_leave_balance: emp.annual_leave_balance,
-      role: (emp.role === 'hr' || emp.role === 'manager' ? emp.role : 'employee'),
+      role: emp.role,
       email: emp.email || '',
       phone: emp.phone || '',
     });
     setModalOpen(true);
+    await fetchEligibleManagers(emp.employee_id);
+  };
+
+  // Eligible managers excluding self (defense-in-depth on frontend)
+  const selfExcludedId = (editingId || form.employee_id || '').trim().toUpperCase();
+  const selectableManagers = useMemo(
+    () => managers.filter((m) => m.employee_id.toUpperCase() !== selfExcludedId),
+    [managers, selfExcludedId]
+  );
+
+  const recommendedManager = useMemo(
+    () => findRecommendedManager(selectableManagers, form.department_id, form.role, selfExcludedId),
+    [selectableManagers, form.department_id, form.role, selfExcludedId]
+  );
+
+  const otherManagers = useMemo(
+    () =>
+      selectableManagers.filter(
+        (m) => !recommendedManager || m.employee_id !== recommendedManager.employee_id
+      ),
+    [selectableManagers, recommendedManager]
+  );
+
+  // Position suggestions prioritized by selected department
+  const departmentPositionSuggestions = useMemo(() => {
+    const deptList = POSITION_SUGGESTIONS_BY_DEPT[form.department_id] || [];
+    const rest = ALL_POSITION_SUGGESTIONS.filter((p) => !deptList.includes(p));
+    return [...deptList, ...rest];
+  }, [form.department_id]);
+
+  // Role suggestion based on job title (NEVER auto-mutates form.role!)
+  const roleSuggestion = useMemo(() => suggestRoleFromPosition(form.position), [form.position]);
+
+  const handleDepartmentChange = (nextDeptId: string) => {
+    setForm((prev) => {
+      const next: EmployeeFormState = { ...prev, department_id: nextDeptId };
+      if (!editingId && !managerManuallyChanged) {
+        const rec = findRecommendedManager(selectableManagers, nextDeptId, prev.role, selfExcludedId);
+        next.manager_id = rec ? rec.employee_id : '';
+      }
+      return next;
+    });
+  };
+
+  const handleRoleChange = (nextRole: AssignableBusinessRole) => {
+    setForm((prev) => {
+      const next: EmployeeFormState = { ...prev, role: nextRole };
+      if (!editingId && !managerManuallyChanged) {
+        const rec = findRecommendedManager(selectableManagers, prev.department_id, nextRole, selfExcludedId);
+        next.manager_id = rec ? rec.employee_id : '';
+      }
+      return next;
+    });
   };
 
   const handleSaveEmployee = async (e: React.FormEvent) => {
@@ -161,6 +271,7 @@ export const EmployeesPage: React.FC = () => {
     setSubmitting(true);
     try {
       if (editingId) {
+        // Sprint 1 & 2 security rule: role is NEVER sent/changed via employee profile PATCH
         await apiFetch(`/employees/${editingId}`, {
           method: 'PATCH',
           body: JSON.stringify({
@@ -169,17 +280,16 @@ export const EmployeesPage: React.FC = () => {
             position: form.position.trim(),
             manager_id: form.manager_id.trim() || null,
             annual_leave_balance: Number(form.annual_leave_balance),
-            role: form.role,
             email: form.email.trim() || null,
             phone: form.phone.trim() || null,
           }),
         });
         showToast(`Đã cập nhật hồ sơ nhân viên ${editingId}.`, 'success');
       } else {
-        await apiFetch('/employees', {
+        // Omit employee_id so backend atomically allocates a collision-free NVxxx ID
+        const created = await apiFetch<{ status: string; employee_id: string }>('/employees', {
           method: 'POST',
           body: JSON.stringify({
-            employee_id: form.employee_id.trim().toUpperCase(),
             full_name: form.full_name.trim(),
             department_id: form.department_id,
             position: form.position.trim(),
@@ -191,7 +301,7 @@ export const EmployeesPage: React.FC = () => {
             phone: form.phone.trim() || null,
           }),
         });
-        showToast(`Đã thêm nhân viên mới ${form.employee_id.toUpperCase()}.`, 'success');
+        showToast(`Đã thêm nhân viên mới ${created.employee_id}.`, 'success');
       }
       setModalOpen(false);
       loadEmployees();
@@ -243,14 +353,24 @@ export const EmployeesPage: React.FC = () => {
       ),
     },
     { key: 'department_name', header: 'Phòng ban' },
-    { key: 'position', header: 'Chức vụ' },
+    { key: 'position', header: 'Chức danh công việc' },
     {
       key: 'role',
-      header: 'Vai trò',
+      header: 'Nhóm quyền truy cập',
       render: (r) => (
         <StatusBadge
-          label={ROLE_LABEL[r.role] || r.role}
-          variant={r.role === 'hr' ? 'high' : r.role === 'manager' ? 'info' : 'dismissed'}
+          label={ROLE_METADATA[r.role]?.label || r.role}
+          variant={
+            r.role === 'admin'
+              ? 'high'
+              : r.role === 'executive'
+                ? 'medium'
+                : r.role === 'hr'
+                  ? 'approved'
+                  : r.role === 'manager'
+                    ? 'info'
+                    : 'dismissed'
+          }
         />
       ),
     },
@@ -321,6 +441,8 @@ export const EmployeesPage: React.FC = () => {
     });
   }
 
+  const activeRoleMeta = ROLE_METADATA[form.role] || ROLE_METADATA.employee;
+
   return (
     <div className="space-y-5">
       {/* Header banner */}
@@ -330,7 +452,7 @@ export const EmployeesPage: React.FC = () => {
             <Users className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-lg font-bold text-slate-900">Quản lý hồ sơ nhân viên</h2>
               {!canEdit && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
@@ -362,7 +484,7 @@ export const EmployeesPage: React.FC = () => {
 
       {/* Filters */}
       <FilterBar
-        searchPlaceholder="Tìm theo mã NV, họ tên hoặc chức vụ..."
+        searchPlaceholder="Tìm theo mã NV, họ tên hoặc chức danh công việc..."
         searchValue={search}
         onSearchChange={setSearch}
         selectLabel="Trạng thái"
@@ -405,54 +527,87 @@ export const EmployeesPage: React.FC = () => {
 
       {/* Create / Edit Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-lg rounded-card border border-brand-border bg-white p-6 shadow-xl max-h-[90vh] overflow-y-auto">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="employee-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-4"
+        >
+          <div className="w-full max-w-2xl rounded-card border border-brand-border bg-white p-5 sm:p-6 shadow-xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-brand-border">
               <div className="flex items-center gap-2">
-                <UserPlus className="w-5 h-5 text-brand-blue" />
-                <h3 className="text-base font-bold text-slate-900">
+                <UserPlus className="w-5 h-5 text-brand-blue shrink-0" />
+                <h3 id="employee-modal-title" className="text-base font-bold text-slate-900">
                   {editingId ? `Cập nhật nhân viên ${editingId}` : 'Thêm hồ sơ nhân viên mới'}
                 </h3>
               </div>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-700">
+              <button
+                type="button"
+                aria-label="Đóng cửa sổ"
+                onClick={() => setModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg hover:bg-slate-100"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveEmployee} className="mt-4 space-y-3.5 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <form onSubmit={handleSaveEmployee} className="mt-4 space-y-4 text-xs">
+              {/* Row 1: Auto-assigned Employee ID & Full Name */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Mã nhân viên *</label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label htmlFor="employee-id-input" className="font-medium text-slate-700">
+                      Mã nhân viên
+                    </label>
+                    {!editingId && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-brand-blue border border-blue-200">
+                        <Sparkles className="w-2.5 h-2.5" />
+                        Tự động cấp
+                      </span>
+                    )}
+                  </div>
                   <input
+                    id="employee-id-input"
                     type="text"
-                    required
-                    disabled={Boolean(editingId)}
-                    value={form.employee_id}
-                    onChange={(e) => setForm({ ...form, employee_id: e.target.value })}
-                    placeholder="VD: NV081"
-                    className="w-full px-3 py-2 rounded-lg border border-brand-border disabled:bg-slate-100"
+                    readOnly
+                    value={loadingNextId ? 'Đang tải mã...' : form.employee_id}
+                    placeholder="NVxxx"
+                    className="w-full px-3 py-2 rounded-lg border border-brand-border bg-slate-50 font-mono font-semibold text-brand-navy cursor-not-allowed focus:outline-none"
                   />
+                  {!editingId && (
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Hệ thống tự cấp mã duy nhất và chống trùng khi nhiều HR tạo cùng lúc.
+                    </p>
+                  )}
                 </div>
+
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Họ và tên *</label>
+                  <label htmlFor="employee-fullname-input" className="block font-medium text-slate-700 mb-1">
+                    Họ và tên *
+                  </label>
                   <input
+                    id="employee-fullname-input"
                     type="text"
                     required
                     value={form.full_name}
                     onChange={(e) => setForm({ ...form, full_name: e.target.value })}
                     placeholder="Nguyễn Văn A"
-                    className="w-full px-3 py-2 rounded-lg border border-brand-border"
+                    className="w-full px-3 py-2 rounded-lg border border-brand-border focus:outline-none focus:border-brand-blue"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Row 2: Department & Job Title (Chức danh công việc) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Phòng ban *</label>
+                  <label htmlFor="employee-department-select" className="block font-medium text-slate-700 mb-1">
+                    Phòng ban *
+                  </label>
                   <select
+                    id="employee-department-select"
                     value={form.department_id}
-                    onChange={(e) => setForm({ ...form, department_id: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-brand-border bg-white"
+                    onChange={(e) => handleDepartmentChange(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-brand-border bg-white focus:outline-none focus:border-brand-blue"
                   >
                     {departments.map((d) => (
                       <option key={d.department_id} value={d.department_id}>
@@ -461,86 +616,232 @@ export const EmployeesPage: React.FC = () => {
                     ))}
                   </select>
                 </div>
+
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Chức vụ *</label>
+                  <label htmlFor="employee-position-input" className="block font-medium text-slate-700 mb-1">
+                    Chức danh công việc *
+                  </label>
                   <input
+                    id="employee-position-input"
                     type="text"
+                    list="position-suggestions-list"
                     required
                     value={form.position}
                     onChange={(e) => setForm({ ...form, position: e.target.value })}
-                    placeholder="Chuyên viên Kinh doanh"
-                    className="w-full px-3 py-2 rounded-lg border border-brand-border"
+                    placeholder="Chọn gợi ý hoặc nhập chức danh mới..."
+                    className="w-full px-3 py-2 rounded-lg border border-brand-border focus:outline-none focus:border-brand-blue"
                   />
+                  <datalist id="position-suggestions-list">
+                    {departmentPositionSuggestions.map((title) => (
+                      <option key={title} value={title} />
+                    ))}
+                  </datalist>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Có thể chọn từ danh sách gợi ý hoặc gõ chức danh mới (không tự động đổi quyền hệ thống).
+                  </p>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Vai trò hệ thống *</label>
-                  <select
-                    value={form.role}
-                    onChange={(e) => setForm({ ...form, role: e.target.value as 'employee' | 'manager' | 'hr' })}
-                    className="w-full px-3 py-2 rounded-lg border border-brand-border bg-white"
-                  >
-                    <option value="employee">Nhân viên</option>
-                    <option value="manager">Trưởng phòng</option>
-                    <option value="hr">Nhân sự (HR)</option>
-                  </select>
+              {/* Row 3: Access Role Group (Nhóm quyền truy cập) — clearly separated from job title */}
+              <div className="rounded-xl border border-brand-border bg-slate-50/70 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="employee-role-select" className="font-semibold text-slate-800 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-brand-blue" />
+                    <span>Nhóm quyền truy cập {!editingId && '*'}</span>
+                  </label>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    {activeRoleMeta.shortScope}
+                  </span>
                 </div>
+
+                {!editingId ? (
+                  <>
+                    <select
+                      id="employee-role-select"
+                      value={form.role}
+                      onChange={(e) => handleRoleChange(e.target.value as AssignableBusinessRole)}
+                      className="w-full px-3 py-2 rounded-lg border border-brand-border bg-white focus:outline-none focus:border-brand-blue"
+                    >
+                      {HR_ASSIGNABLE_ROLES.map((code) => {
+                        const meta = ROLE_METADATA[code];
+                        return (
+                          <option key={code} value={code}>
+                            {meta.label} — {meta.shortScope}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      <strong>Phạm vi quyền ({activeRoleMeta.label}):</strong> {activeRoleMeta.description}
+                    </p>
+
+                    {/* Explicit Role Suggestion Banner (HR must confirm; never silent override) */}
+                    {roleSuggestion.suggestedRole && roleSuggestion.suggestedRole !== form.role && (
+                      <div
+                        role="status"
+                        className="rounded-lg border border-blue-200 bg-blue-50/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-1.5 text-[11px] text-brand-navy">
+                          <Sparkles className="w-3.5 h-3.5 text-brand-blue shrink-0" />
+                          <span>
+                            Gợi ý theo chức danh: <strong>{ROLE_METADATA[roleSuggestion.suggestedRole].label}</strong> (
+                            {ROLE_METADATA[roleSuggestion.suggestedRole].shortScope})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRoleChange(roleSuggestion.suggestedRole!)}
+                          className="px-2.5 py-1 rounded-md bg-brand-blue text-white text-[11px] font-semibold hover:bg-blue-700"
+                        >
+                          Áp dụng gợi ý
+                        </button>
+                      </div>
+                    )}
+
+                    {roleSuggestion.restrictedNotice && (
+                      <div
+                        role="note"
+                        className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 flex items-start gap-2 text-[11px] text-amber-900"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-brand-amber shrink-0 mt-0.5" />
+                        <span>{roleSuggestion.restrictedNotice}</span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge label={activeRoleMeta.label} variant="info" />
+                      <span className="text-[11px] text-slate-600">{activeRoleMeta.description}</span>
+                    </div>
+                    <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                      <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>
+                        Nhóm quyền truy cập không đổi tại form hồ sơ nhân viên. Vui lòng thực hiện tại{' '}
+                        <Link to="/admin/accounts" className="text-brand-blue font-semibold hover:underline">
+                          Quản lý tài khoản
+                        </Link>{' '}
+                        (có kiểm soát RBAC và nhật ký kiểm toán).
+                      </span>
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Row 4: Direct Manager Dropdown (Quản lý trực tiếp) */}
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label htmlFor="employee-manager-select" className="font-medium text-slate-700">
+                    Quản lý trực tiếp
+                  </label>
+                  {recommendedManager && form.manager_id !== recommendedManager.employee_id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForm((prev) => ({ ...prev, manager_id: recommendedManager.employee_id }));
+                        setManagerManuallyChanged(false);
+                      }}
+                      className="text-[11px] font-medium text-brand-blue hover:underline"
+                    >
+                      Chọn gợi ý: {recommendedManager.full_name} ({recommendedManager.employee_id})
+                    </button>
+                  )}
+                </div>
+                <select
+                  id="employee-manager-select"
+                  aria-label="Quản lý trực tiếp"
+                  disabled={loadingManagers}
+                  value={form.manager_id}
+                  onChange={(e) => {
+                    setManagerManuallyChanged(true);
+                    setForm({ ...form, manager_id: e.target.value });
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-brand-border bg-white focus:outline-none focus:border-brand-blue disabled:bg-slate-50"
+                >
+                  <option value="">
+                    {loadingManagers ? 'Đang tải danh sách quản lý...' : '— Chưa gán quản lý trực tiếp —'}
+                  </option>
+                  {recommendedManager && (
+                    <optgroup label="Gợi ý theo phòng ban / cấp bậc">
+                      <option value={recommendedManager.employee_id}>
+                        {formatManagerOptionLabel(recommendedManager)}
+                      </option>
+                    </optgroup>
+                  )}
+                  {otherManagers.length > 0 && (
+                    <optgroup label={recommendedManager ? 'Quản lý & Lãnh đạo khác' : 'Danh sách quản lý đang hoạt động'}>
+                      {otherManagers.map((m) => (
+                        <option key={m.employee_id} value={m.employee_id}>
+                          {formatManagerOptionLabel(m)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Chỉ hiển thị quản lý đang hoạt động (tự động loại trừ nhân sự đã nghỉ việc, tài khoản khóa và chính nhân viên này).
+                </p>
+              </div>
+
+              {/* Row 5: Annual leave balance & Start date */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Phép năm (ngày)</label>
+                  <label htmlFor="employee-leave-input" className="block font-medium text-slate-700 mb-1">
+                    Phép năm (ngày)
+                  </label>
                   <input
+                    id="employee-leave-input"
                     type="number"
                     min={0}
                     max={60}
                     step={0.5}
                     value={form.annual_leave_balance}
                     onChange={(e) => setForm({ ...form, annual_leave_balance: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded-lg border border-brand-border"
+                    className="w-full px-3 py-2 rounded-lg border border-brand-border focus:outline-none focus:border-brand-blue"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Ngày vào làm *</label>
+                  <label htmlFor="employee-startdate-input" className="block font-medium text-slate-700 mb-1">
+                    Ngày vào làm *
+                  </label>
                   <input
+                    id="employee-startdate-input"
                     type="date"
                     required
                     disabled={Boolean(editingId)}
                     value={form.start_date}
                     onChange={(e) => setForm({ ...form, start_date: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-brand-border disabled:bg-slate-100"
+                    className="w-full px-3 py-2 rounded-lg border border-brand-border disabled:bg-slate-100 focus:outline-none focus:border-brand-blue"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Row 6: Email & Phone */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Mã quản lý trực tiếp</label>
+                  <label htmlFor="employee-email-input" className="block font-medium text-slate-700 mb-1">
+                    Email
+                  </label>
                   <input
-                    type="text"
-                    value={form.manager_id}
-                    onChange={(e) => setForm({ ...form, manager_id: e.target.value })}
-                    placeholder="VD: NV001"
-                    className="w-full px-3 py-2 rounded-lg border border-brand-border"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Email</label>
-                  <input
+                    id="employee-email-input"
                     type="email"
                     value={form.email}
                     onChange={(e) => setForm({ ...form, email: e.target.value })}
-                    placeholder="nv081@company.vn"
-                    className="w-full px-3 py-2 rounded-lg border border-brand-border"
+                    placeholder={form.employee_id ? `${form.employee_id.toLowerCase()}@company.vn` : 'nvxxx@company.vn'}
+                    className="w-full px-3 py-2 rounded-lg border border-brand-border focus:outline-none focus:border-brand-blue"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Số điện thoại</label>
+                  <label htmlFor="employee-phone-input" className="block font-medium text-slate-700 mb-1">
+                    Số điện thoại
+                  </label>
                   <input
+                    id="employee-phone-input"
                     type="text"
                     value={form.phone}
                     onChange={(e) => setForm({ ...form, phone: e.target.value })}
                     placeholder="0901..."
-                    className="w-full px-3 py-2 rounded-lg border border-brand-border"
+                    className="w-full px-3 py-2 rounded-lg border border-brand-border focus:outline-none focus:border-brand-blue"
                   />
                 </div>
               </div>
@@ -555,7 +856,7 @@ export const EmployeesPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || (!editingId && loadingNextId)}
                   className="px-4 py-2 rounded-lg bg-brand-blue text-white font-semibold hover:bg-blue-700 disabled:opacity-50"
                 >
                   {submitting ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Tạo nhân viên'}

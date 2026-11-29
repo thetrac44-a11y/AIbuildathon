@@ -914,6 +914,7 @@ def confirm_staged_import(
     skipped = 0
     rejected_future = 0
     affected_periods: set[str] = set()
+    affected_attendance_employees: set[str] = set()
     updated_records: List[Dict[str, Any]] = []
     applied_decisions: Dict[str, str] = {}
     action_timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1077,6 +1078,7 @@ def confirm_staged_import(
                     ) from exc
                 inserted += 1
                 affected_periods.add(row["work_date"][:7])
+                affected_attendance_employees.add(row["employee_id"])
 
             for dup in batch["duplicate_rows"]:
                 row = dup["data"]
@@ -1164,6 +1166,7 @@ def confirm_staged_import(
                 )
                 updated += 1
                 affected_periods.add(row["work_date"][:7])
+                affected_attendance_employees.add(row["employee_id"])
 
         elif data_type == "leave_requests":
             for row in batch["valid_rows"]:
@@ -1214,6 +1217,19 @@ def confirm_staged_import(
         )
         conn.commit()
         batch["confirmed"] = True
+
+        if data_type == "attendance" and (inserted + updated) > 0:
+            from app.services.notification_service import notify_attendance_import_completed
+
+            notify_attendance_import_completed(
+                conn,
+                batch_id=batch_id,
+                file_name=batch["file_name"],
+                affected_employee_ids=affected_attendance_employees,
+                inserted=inserted,
+                updated=updated,
+                actor_user_id=actor_user_id,
+            )
 
         # Automatically re-run R1-R8 anomaly scan on ALL affected periods (both inserted & updated records!)
         anomaly_scan_summary: Optional[Dict[str, Any]] = None

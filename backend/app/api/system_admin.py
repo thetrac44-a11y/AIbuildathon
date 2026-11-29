@@ -6,7 +6,7 @@ import sqlite3
 import uuid
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.permissions import ALL_PERMISSION_CODES, PROTECTED_ADMIN_PERMISSIONS
 from app.core.security import (
@@ -19,11 +19,18 @@ from app.db.connection import is_postgres_connection, is_postgres_url
 from app.schemas.common import RoleEnum
 from app.services.ai_rag_service import (
     archive_rag_document,
+    delete_rag_document_safe,
+    get_rag_document_detail,
     ingest_rag_document,
     query_rag_knowledge,
     reindex_rag_document_real,
+    toggle_rag_document_status,
 )
-from app.services.rag_document_processor import RagDocumentProcessingError
+from app.services.rag_document_processor import (
+    MAX_RAG_FILE_BYTES,
+    RagDocumentProcessingError,
+    extract_file_type_label,
+)
 from app.services.rag_embeddings import EmbeddingProviderError
 from app.services.rag_retriever import _parse_json_meta
 
@@ -55,6 +62,11 @@ class RagDocumentCreateRequest(BaseModel):
     effective_from: Optional[str] = Field(default=None, max_length=20)
     effective_to: Optional[str] = Field(default=None, max_length=20)
     supersedes_document_id: Optional[int] = Field(default=None)
+
+
+class RagDocumentStatusUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_active: bool
 
 
 class RagSearchRequest(BaseModel):
@@ -448,16 +460,31 @@ def update_system_config(
 @router.get("/rag/documents")
 def list_rag_documents(
     status_filter: Optional[str] = Query(default=None, alias="status"),
+    document_type: Optional[str] = Query(default=None),
+    file_type: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
     current_user: AuthenticatedUser = Depends(require_permissions("rag.manage")),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
-    where_clause = "WHERE d.status = ?" if (status_filter and status_filter != "all") else ""
-    params: List[Any] = [status_filter] if (status_filter and status_filter != "all") else []
+    where_clauses: List[str] = ["1 = 1"]
+    params: List[Any] = []
+    if status_filter and status_filter != "all":
+        where_clauses.append("d.status = ?")
+        params.append(status_filter)
+    if document_type and document_type != "all":
+        where_clauses.append("d.document_type = ?")
+        params.append(document_type)
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        where_clauses.append("(d.title LIKE ? OR d.original_file_name LIKE ? OR COALESCE(d.version_label, '') LIKE ?)")
+        params.extend([like, like, like])
+
     rows = conn.execute(
         f"""
-        SELECT d.document_id, d.title, d.original_file_name, d.storage_bucket, d.storage_path,
+        SELECT d.document_id, d.title, d.original_file_name,
                d.document_type, d.version_label, d.status, d.checksum_sha256, d.uploaded_by_user_id,
-               u.username AS uploaded_by_username, d.uploaded_at, d.processed_at, d.metadata,
+               u.username AS uploaded_by_username, e.full_name AS uploaded_by_name,
+               d.uploaded_at, d.processed_at, d.metadata,
                COALESCE(d.visibility, 'all') AS visibility,
                d.effective_from, d.effective_to,
                COALESCE(d.is_current, 1) AS is_current,
@@ -465,24 +492,65 @@ def list_rag_documents(
                (SELECT COUNT(*) FROM document_chunks c WHERE c.document_id = d.document_id) AS chunk_count
         FROM company_documents d
         LEFT JOIN users u ON u.user_id = d.uploaded_by_user_id
-        {where_clause}
+        LEFT JOIN employees e ON e.employee_id = u.employee_id
+        WHERE {' AND '.join(where_clauses)}
         ORDER BY d.document_id DESC
         """,
         params,
     ).fetchall()
 
+    norm_file_type = (file_type or "").strip().upper()
     items: List[Dict[str, Any]] = []
     for r in rows:
         item = dict(r)
-        meta = _parse_json_meta(item.get("metadata"))
-        item["is_current"] = bool(item.get("is_current", 1))
-        item["embedding_model"] = meta.get("embedding_model")
-        item["embedding_dim"] = meta.get("embedding_dim")
-        item["injection_flagged_chunks"] = int(meta.get("injection_flagged_chunks", 0) or 0)
-        item["quarantined_chunks"] = int(meta.get("quarantined_chunks", 0) or 0)
-        item["metadata"] = meta
+        raw_meta = _parse_json_meta(item.get("metadata"))
+        clean_meta = {
+            k: v for k, v in raw_meta.items() if k not in ("storage_path", "storage_bucket", "local_path", "file_path")
+        }
+        ftype = extract_file_type_label(str(item.get("original_file_name") or ""))
+        if norm_file_type and norm_file_type != "ALL" and ftype != norm_file_type:
+            continue
+        status_val = str(item.get("status") or "active")
+        is_curr = bool(item.get("is_current", 1))
+        item["file_type"] = ftype
+        item["is_current"] = is_curr
+        item["is_active"] = bool(status_val == "active" and is_curr)
+        item["chunk_count"] = int(item.get("chunk_count", 0) or 0)
+        item["byte_size"] = int(clean_meta.get("byte_size", 0) or 0)
+        item["page_count"] = int(clean_meta.get("page_count", 1) or 1)
+        item["indexing_state"] = str(clean_meta.get("indexing_state") or ("indexed" if status_val == "active" else status_val))
+        item["processing_error"] = clean_meta.get("error")
+        item["embedding_model"] = clean_meta.get("embedding_model")
+        item["embedding_dim"] = clean_meta.get("embedding_dim")
+        item["injection_flagged_chunks"] = int(clean_meta.get("injection_flagged_chunks", 0) or 0)
+        item["quarantined_chunks"] = int(clean_meta.get("quarantined_chunks", 0) or 0)
+        item["metadata"] = clean_meta
         items.append(item)
-    return {"total": len(items), "items": items}
+
+    return {
+        "total": len(items),
+        "summary": {
+            "active": sum(1 for i in items if i["is_active"]),
+            "archived": sum(1 for i in items if i["status"] == "archived"),
+            "processing": sum(1 for i in items if i["status"] == "processing"),
+            "failed": sum(1 for i in items if i["status"] == "failed"),
+            "total_chunks": sum(int(i["chunk_count"]) for i in items),
+        },
+        "items": items,
+    }
+
+
+@router.get("/rag/documents/{doc_id}")
+def get_rag_document_detail_endpoint(
+    doc_id: int,
+    current_user: AuthenticatedUser = Depends(require_permissions("rag.manage")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+) -> Dict[str, Any]:
+    """Inspect sanitized RAG document detail, extracted text, indexing status/errors, and chunks."""
+    try:
+        return get_rag_document_detail(conn=conn, doc_id=doc_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
 @router.post("/rag/documents", status_code=status.HTTP_201_CREATED)
@@ -514,7 +582,7 @@ def create_rag_document(
 @router.post("/rag/documents/upload", status_code=status.HTTP_201_CREATED)
 async def upload_rag_document_file(
     file: UploadFile = File(...),
-    title: str = Form(...),
+    title: Optional[str] = Form(default=None),
     document_type: str = Form(default="policy"),
     version_label: str = Form(default="v1.0"),
     visibility: str = Form(default="all"),
@@ -524,14 +592,26 @@ async def upload_rag_document_file(
     current_user: AuthenticatedUser = Depends(require_permissions("rag.manage")),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
-    """Upload and index a PDF, DOCX, TXT, or MD file into company_documents + document_chunks."""
-    raw_bytes = await file.read()
+    """Upload and index a PDF, DOCX, TXT, or MD file into company_documents + document_chunks safely."""
+    # Memory-bounded read: read at most MAX_RAG_FILE_BYTES + 1 to block oversized uploads before buffering RAM
+    raw_bytes = await file.read(MAX_RAG_FILE_BYTES + 1)
+    if len(raw_bytes) > MAX_RAG_FILE_BYTES:
+        raise HTTPException(
+            status_code=getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413),
+            detail="Kích thước tệp vượt quá giới hạn tối đa 10 MB.",
+        )
+
+    orig_name = file.filename or "document.txt"
+    clean_title = (title or "").strip()
+    if not clean_title:
+        clean_title = orig_name.rsplit(".", 1)[0].replace("_", " ").replace("-", " ").strip()
+
     try:
         return ingest_rag_document(
             conn=conn,
             actor_user_id=current_user.user_id,
-            title=title,
-            original_file_name=file.filename or "document.txt",
+            title=clean_title,
+            original_file_name=orig_name,
             document_type=document_type,
             version_label=version_label,
             raw_bytes=raw_bytes,
@@ -596,6 +676,27 @@ def reindex_rag_document(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
 
 
+@router.patch("/rag/documents/{doc_id}/status")
+def update_rag_document_status(
+    doc_id: int,
+    payload: RagDocumentStatusUpdateRequest,
+    current_user: AuthenticatedUser = Depends(require_permissions("rag.manage")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+) -> Dict[str, Any]:
+    """Activate or deactivate (archive) a RAG document safely."""
+    try:
+        return toggle_rag_document_status(
+            conn=conn,
+            doc_id=doc_id,
+            is_active=payload.is_active,
+            actor_user_id=current_user.user_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except RagDocumentProcessingError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
 @router.post("/rag/documents/{doc_id}/archive")
 def archive_rag_document_endpoint(
     doc_id: int,
@@ -614,20 +715,11 @@ def delete_rag_document(
     current_user: AuthenticatedUser = Depends(require_permissions("rag.manage")),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
-    doc = conn.execute("SELECT document_id, title, original_file_name FROM company_documents WHERE document_id = ?", (doc_id,)).fetchone()
-    if not doc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tài liệu RAG.")
-    conn.execute("DELETE FROM company_documents WHERE document_id = ?", (doc_id,))
-    write_activity_log(
-        conn,
-        actor_user_id=current_user.user_id,
-        action="delete_rag_document",
-        entity_type="company_document",
-        entity_id=str(doc_id),
-        before_obj=dict(doc),
-    )
-    conn.commit()
-    return {"status": "ok", "deleted_document_id": doc_id}
+    """Delete a RAG document and synchronously remove all associated document_chunks."""
+    try:
+        return delete_rag_document_safe(conn=conn, doc_id=doc_id, actor_user_id=current_user.user_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
 @router.post("/rag/search")
@@ -651,7 +743,7 @@ def search_rag_knowledge_endpoint(
 
 
 # =============================================================================
-# 6. FACE KIOSK DEVICES MANAGEMENT (ADMIN ONLY)
+# 6. FACE KIOSK DEVICES MANAGEMENT (ADMIN / kiosk.manage)
 # =============================================================================
 
 @router.get("/kiosk/devices")
@@ -659,18 +751,33 @@ def list_kiosk_devices(
     current_user: AuthenticatedUser = Depends(require_permissions("kiosk.manage")),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
+    from app.services.kiosk_auth_service import is_device_online
+
     rows = conn.execute(
         """
-        SELECT kiosk_device_id, device_name, location_name, branch_name,
-               assigned_user_id, is_active, last_seen_at, created_at, updated_at
-        FROM kiosk_devices
-        ORDER BY kiosk_device_id ASC
+        SELECT kd.kiosk_device_id, kd.device_name, kd.location_name, kd.branch_name,
+               kd.assigned_user_id, kd.is_active, kd.device_status,
+               kd.activated_at, kd.deactivated_at, kd.last_seen_at,
+               kd.pairing_code_expires_at, kd.pairing_code_hash,
+               kd.created_at, kd.updated_at,
+               (
+                   SELECT COUNT(*)
+                   FROM kiosk_device_sessions s
+                   WHERE s.kiosk_device_id = kd.kiosk_device_id AND s.revoked_at IS NULL
+               ) AS active_sessions_count
+        FROM kiosk_devices kd
+        ORDER BY kd.kiosk_device_id ASC
         """
     ).fetchall()
     items = []
     for r in rows:
         d = dict(r)
-        d["is_active"] = bool(d["is_active"])
+        is_act = bool(d["is_active"])
+        has_pending_pairing = bool(d.pop("pairing_code_hash", None))
+        d["is_active"] = is_act
+        d["online"] = is_act and is_device_online(d.get("last_seen_at"))
+        d["has_pending_pairing"] = has_pending_pairing
+        d["active_sessions_count"] = int(d.get("active_sessions_count") or 0)
         items.append(d)
     return {"total": len(items), "items": items}
 
@@ -681,17 +788,20 @@ def create_kiosk_device(
     current_user: AuthenticatedUser = Depends(require_permissions("kiosk.manage")),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
+    from app.services.kiosk_auth_service import issue_pairing_code_for_device
+
     dev_id = payload.kiosk_device_id.strip().upper()
     if conn.execute("SELECT 1 FROM kiosk_devices WHERE kiosk_device_id = ?", (dev_id,)).fetchone():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Thiết bị {dev_id} đã tồn tại.")
 
     active_val: Any = bool(payload.is_active) if is_postgres_connection(conn) else (1 if payload.is_active else 0)
+    dev_status = "pending_activation" if payload.is_active else "disabled"
     conn.execute(
         """
-        INSERT INTO kiosk_devices (kiosk_device_id, device_name, location_name, branch_name, is_active)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO kiosk_devices (kiosk_device_id, device_name, location_name, branch_name, is_active, device_status)
+        VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (dev_id, payload.device_name.strip(), payload.location_name, payload.branch_name, active_val),
+        (dev_id, payload.device_name.strip(), payload.location_name, payload.branch_name, active_val, dev_status),
     )
     write_activity_log(
         conn,
@@ -702,7 +812,12 @@ def create_kiosk_device(
         after_obj=payload.model_dump(mode="json"),
     )
     conn.commit()
-    return {"status": "ok", "kiosk_device_id": dev_id}
+    pairing = (
+        issue_pairing_code_for_device(conn, dev_id, current_user.user_id)
+        if payload.is_active
+        else None
+    )
+    return {"status": "ok", "kiosk_device_id": dev_id, "pairing": pairing}
 
 
 @router.patch("/kiosk/devices/{device_id}")
@@ -712,34 +827,115 @@ def update_kiosk_device(
     current_user: AuthenticatedUser = Depends(require_permissions("kiosk.manage")),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
+    from app.services.kiosk_auth_service import revoke_all_device_sessions
+
+    dev_id = device_id.strip().upper()
     existing = conn.execute(
-        "SELECT kiosk_device_id, device_name, location_name, branch_name, is_active FROM kiosk_devices WHERE kiosk_device_id = ?",
-        (device_id,),
+        "SELECT kiosk_device_id, device_name, location_name, branch_name, is_active, device_status FROM kiosk_devices WHERE kiosk_device_id = ?",
+        (dev_id,),
     ).fetchone()
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy thiết bị Kiosk.")
 
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
-        return {"status": "ok", "kiosk_device_id": device_id}
+        return {"status": "ok", "kiosk_device_id": dev_id}
 
+    now_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    revoked_sessions = 0
     if "is_active" in updates:
-        updates["is_active"] = bool(updates["is_active"]) if is_postgres_connection(conn) else (1 if updates["is_active"] else 0)
-    updates["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        active_flag = bool(updates["is_active"])
+        updates["is_active"] = active_flag if is_postgres_connection(conn) else (1 if active_flag else 0)
+        if not active_flag:
+            updates["device_status"] = "disabled"
+            updates["deactivated_at"] = now_str
+            updates["pairing_code_hash"] = None
+            revoked_sessions = revoke_all_device_sessions(conn, dev_id)
+        else:
+            # Re-enabling requires explicit re-pairing before Kiosk can scan again
+            updates["device_status"] = "pending_activation"
+            updates["deactivated_at"] = None
+    updates["updated_at"] = now_str
 
     set_clauses = [f"{col} = ?" for col in updates.keys()]
     conn.execute(
         f"UPDATE kiosk_devices SET {', '.join(set_clauses)} WHERE kiosk_device_id = ?",
-        [*updates.values(), device_id],
+        [*updates.values(), dev_id],
     )
     write_activity_log(
         conn,
         actor_user_id=current_user.user_id,
         action="manage_kiosk_device",
         entity_type="kiosk_device",
-        entity_id=device_id,
+        entity_id=dev_id,
         before_obj=dict(existing),
-        after_obj=payload.model_dump(exclude_unset=True, mode="json"),
+        after_obj={**payload.model_dump(exclude_unset=True, mode="json"), "revoked_sessions": revoked_sessions},
     )
     conn.commit()
-    return {"status": "ok", "kiosk_device_id": device_id}
+    return {"status": "ok", "kiosk_device_id": dev_id, "revoked_sessions": revoked_sessions}
+
+
+@router.post("/kiosk/devices/{device_id}/pairing-code")
+def issue_kiosk_pairing_code(
+    device_id: str,
+    current_user: AuthenticatedUser = Depends(require_permissions("kiosk.manage")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+) -> Dict[str, Any]:
+    """Issue a fresh one-time expiring pairing code for activating or re-activating a Kiosk terminal."""
+    from app.services.kiosk_auth_service import issue_pairing_code_for_device
+
+    return issue_pairing_code_for_device(conn=conn, device_id=device_id, actor_user_id=current_user.user_id)
+
+
+@router.post("/kiosk/devices/{device_id}/revoke-sessions")
+def revoke_kiosk_device_sessions_endpoint(
+    device_id: str,
+    current_user: AuthenticatedUser = Depends(require_permissions("kiosk.manage")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+) -> Dict[str, Any]:
+    """Revoke all active sessions on a Kiosk terminal immediately (forces re-activation)."""
+    from app.services.kiosk_auth_service import revoke_all_device_sessions
+
+    dev_id = device_id.strip().upper()
+    existing = conn.execute("SELECT 1 FROM kiosk_devices WHERE kiosk_device_id = ?", (dev_id,)).fetchone()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy thiết bị Kiosk.")
+    revoked = revoke_all_device_sessions(conn=conn, device_id=dev_id, actor_user_id=current_user.user_id)
+    now_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        "UPDATE kiosk_devices SET device_status = 'pending_activation', updated_at = ? WHERE kiosk_device_id = ? AND device_status = 'active'",
+        (now_str, dev_id),
+    )
+    conn.commit()
+    return {"status": "ok", "kiosk_device_id": dev_id, "revoked_sessions": revoked}
+
+
+@router.delete("/kiosk/devices/{device_id}")
+def delete_kiosk_device_endpoint(
+    device_id: str,
+    current_user: AuthenticatedUser = Depends(require_permissions("kiosk.manage")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+) -> Dict[str, Any]:
+    """Disable and remove a Kiosk device safely (revokes all sessions; preserves face_scan_logs via ON DELETE SET NULL)."""
+    from app.services.kiosk_auth_service import revoke_all_device_sessions
+
+    dev_id = device_id.strip().upper()
+    existing = conn.execute(
+        "SELECT kiosk_device_id, device_name, location_name FROM kiosk_devices WHERE kiosk_device_id = ?",
+        (dev_id,),
+    ).fetchone()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy thiết bị Kiosk.")
+    revoke_all_device_sessions(conn=conn, device_id=dev_id)
+    conn.execute("DELETE FROM kiosk_devices WHERE kiosk_device_id = ?", (dev_id,))
+    write_activity_log(
+        conn,
+        actor_user_id=current_user.user_id,
+        action="delete_kiosk_device",
+        entity_type="kiosk_device",
+        entity_id=dev_id,
+        before_obj=dict(existing),
+        after_obj={"deleted": True},
+    )
+    conn.commit()
+    return {"status": "ok", "deleted": True, "kiosk_device_id": dev_id}

@@ -15,6 +15,32 @@ ALLOWED_RAG_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
 MAX_RAG_FILE_BYTES = 10 * 1024 * 1024  # 10 MB safety limit
 MIN_EXTRACTED_CHARS = 10
 
+_SPOOFED_BINARY_SIGNATURES: tuple[tuple[bytes, str], ...] = (
+    (b"%PDF-", "PDF"),
+    (b"PK\x03\x04", "ZIP/DOCX"),
+    (b"\x89PNG\r\n\x1a\n", "PNG"),
+    (b"\xff\xd8\xff", "JPEG"),
+    (b"GIF87a", "GIF"),
+    (b"GIF89a", "GIF"),
+    (b"\x7fELF", "ELF executable"),
+    (b"\xca\xfe\xba\xbe", "binary executable"),
+    (b"MZ\x90\x00", "Windows PE executable"),
+)
+
+
+def extract_file_type_label(file_name: str) -> str:
+    """Return normalized uppercase file type label (PDF/DOCX/TXT/MD) from filename."""
+    ext = Path((file_name or "").replace("\\", "/")).suffix.lower()
+    if ext == ".pdf":
+        return "PDF"
+    if ext == ".docx":
+        return "DOCX"
+    if ext == ".txt":
+        return "TXT"
+    if ext == ".md":
+        return "MD"
+    return "OTHER"
+
 
 class RagDocumentProcessingError(ValueError):
     """Raised when an uploaded RAG document fails validation or text extraction."""
@@ -142,6 +168,11 @@ def _extract_docx(raw_bytes: bytes) -> tuple[str, int, Dict[str, Any]]:
 def _extract_plain_text(raw_bytes: bytes, ext: str) -> tuple[str, int, Dict[str, Any]]:
     if b"\x00" in raw_bytes[:4096]:
         raise RagDocumentProcessingError(f"Tệp {ext} chứa dữ liệu nhị phân không hợp lệ.")
+    for sig, label in _SPOOFED_BINARY_SIGNATURES:
+        if raw_bytes.startswith(sig):
+            raise RagDocumentProcessingError(
+                f"Nội dung thực tế của tệp là định dạng {label}, không khớp với phần mở rộng {ext}."
+            )
 
     decoded = None
     used_encoding = "utf-8"

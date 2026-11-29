@@ -1,5 +1,5 @@
 from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.schemas.common import RoleEnum
 
 
@@ -50,7 +50,8 @@ class SelfProfileUpdateRequest(BaseModel):
 
 
 class EmployeeCreateRequest(BaseModel):
-    employee_id: str = Field(..., min_length=3, max_length=20)
+    model_config = ConfigDict(extra="forbid")
+    employee_id: Optional[str] = Field(default=None, max_length=20)
     full_name: str = Field(..., min_length=2, max_length=120)
     department_id: str
     position: str = Field(..., min_length=2, max_length=120)
@@ -61,8 +62,30 @@ class EmployeeCreateRequest(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
 
+    @field_validator("employee_id", mode="before")
+    @classmethod
+    def _normalize_optional_employee_id(cls, value):
+        if value is None:
+            return None
+        cleaned = str(value).strip().upper()
+        if not cleaned:
+            return None
+        if len(cleaned) < 3:
+            raise ValueError("Mã nhân viên phải có tối thiểu 3 ký tự.")
+        return cleaned
+
+    @field_validator("manager_id", "email", "phone", mode="before")
+    @classmethod
+    def _normalize_blank_strings(cls, value):
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
 
 class EmployeeUpdateRequest(BaseModel):
+    """Strictly forbid unknown/extra fields so callers cannot inject role/permission overrides."""
+    model_config = ConfigDict(extra="forbid")
     full_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
     department_id: Optional[str] = None
     position: Optional[str] = Field(default=None, min_length=2, max_length=120)

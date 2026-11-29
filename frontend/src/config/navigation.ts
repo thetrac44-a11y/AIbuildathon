@@ -313,7 +313,18 @@ export const SITEMAP_SCREENS: NavItem[] = [
     syncPeriodFilter: false,
   },
 
-  // --- Face Kiosk (Admin technical management) ---
+  // --- Face Recognition & Face Kiosk ---
+  {
+    id: 'face_management',
+    code: '19',
+    title: 'Quản lý khuôn mặt',
+    path: '/admin/face',
+    group: 'Face Kiosk',
+    iconName: 'Camera',
+    permission: 'face.manage',
+    allowedRoles: ['hr'],
+    syncPeriodFilter: false,
+  },
   {
     id: 'kiosk_devices',
     code: '16',

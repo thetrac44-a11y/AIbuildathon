@@ -1,0 +1,6 @@
+.venv/
+.cache/
+images/*
+!images/.gitkeep
+outputs/*
+!outputs/.gitkeep

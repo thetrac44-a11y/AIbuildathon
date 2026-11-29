@@ -421,6 +421,140 @@ def require_permissions(
     return _checker
 
 
+_SCOPE_RANK: Dict[str, int] = {
+    "none": 0,
+    "self": 1,
+    "department": 2,
+    "all": 3,
+}
+
+_ROLE_MAX_DATA_SCOPE: Dict[RoleEnum, str] = {
+    RoleEnum.employee: "self",
+    RoleEnum.manager: "department",
+    RoleEnum.hr: "all",
+    RoleEnum.executive: "all",
+    RoleEnum.admin: "none",
+}
+
+
+def resolve_domain_effective_scope(
+    user: AuthenticatedUser,
+    *,
+    self_perms: Tuple[str, ...] = (),
+    dept_perms: Tuple[str, ...] = (),
+    all_perms: Tuple[str, ...] = (),
+) -> str:
+    """Compute authoritative business data scope strictly as role ∩ DB permissions.
+
+    Returns one of: 'none' | 'self' | 'department' | 'all'.
+    - Role ceiling caps maximum scope even if wider permissions are misassigned.
+    - Permission narrowing in DB RBAC matrix immediately shrinks scope for Manager/HR/Executive.
+    - Missing all matching domain permissions always returns 'none'.
+    """
+    role_max = _ROLE_MAX_DATA_SCOPE.get(user.role, "none")
+    if role_max == "none":
+        return "none"
+
+    if all_perms and user.has_any_permission(*all_perms):
+        perm_scope = "all"
+    elif dept_perms and user.has_any_permission(*dept_perms):
+        perm_scope = "department"
+    elif self_perms and user.has_any_permission(*self_perms):
+        perm_scope = "self"
+    else:
+        perm_scope = "none"
+
+    return role_max if _SCOPE_RANK[role_max] <= _SCOPE_RANK[perm_scope] else perm_scope
+
+
+def build_effective_scope_filter(
+    user: AuthenticatedUser,
+    effective_scope: str,
+    employee_col: str = "employee_id",
+    department_col: str = "department_id",
+    *,
+    enforce_employee_scope_type: bool = False,
+    scope_type_col: str = "scope_type",
+) -> Tuple[str, List[Any]]:
+    """Build SQL WHERE clause strictly from an already-resolved effective scope (role ∩ permissions)."""
+    if effective_scope == "all":
+        return "1 = 1", []
+    if effective_scope == "department":
+        return f"{department_col} = ?", [user.department_id]
+    if effective_scope == "self":
+        if enforce_employee_scope_type:
+            return f"{scope_type_col} = 'employee' AND {employee_col} = ?", [user.employee_id]
+        return f"{employee_col} = ?", [user.employee_id]
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Tài khoản hiện tại không có phạm vi quyền truy cập dữ liệu nghiệp vụ này.",
+    )
+
+
+def resolve_scoped_department_filter(
+    user: AuthenticatedUser,
+    effective_scope: str,
+    requested_department_id: Optional[str],
+) -> Optional[str]:
+    """Validate optional department_id query parameter against effective_scope (never widens scope)."""
+    if effective_scope == "none":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản hiện tại không có quyền truy cập dữ liệu theo phòng ban.",
+        )
+    if effective_scope == "self":
+        if requested_department_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Phạm vi quyền hiện tại chỉ cho phép xem dữ liệu cá nhân, không được lọc theo phòng ban.",
+            )
+        return None
+    if effective_scope == "department":
+        if requested_department_id and requested_department_id != user.department_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Phạm vi quyền hiện tại chỉ cho phép truy cập dữ liệu thuộc phòng ban bạn phụ trách.",
+            )
+        return user.department_id
+    return requested_department_id
+
+
+def assert_scoped_record_access(
+    user: AuthenticatedUser,
+    effective_scope: str,
+    *,
+    record_employee_id: Optional[str],
+    record_department_id: Optional[str],
+    record_scope_type: Optional[str] = None,
+) -> None:
+    """Enforce effective_scope (role ∩ permissions) on single-record detail endpoints."""
+    if effective_scope == "all":
+        return
+    if effective_scope == "department":
+        if record_department_id == user.department_id:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Phạm vi quyền hiện tại chỉ cho phép truy cập bản ghi thuộc phòng ban của bạn.",
+        )
+    if effective_scope == "self":
+        if record_scope_type is not None and record_scope_type != "employee":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Phạm vi quyền hiện tại chỉ cho phép xem dữ liệu cá nhân.",
+            )
+        if record_employee_id == user.employee_id:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Phạm vi quyền hiện tại chỉ cho phép xem dữ liệu cá nhân của bạn.",
+        )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Tài khoản hiện tại không có quyền truy cập bản ghi nghiệp vụ này.",
+    )
+
+
 def build_scope_filter(
     user: AuthenticatedUser,
     employee_col: str = "employee_id",

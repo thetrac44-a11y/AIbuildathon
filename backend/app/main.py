@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
@@ -9,22 +10,32 @@ from app.api.operations import router as operations_router
 from app.api.anomalies import router as anomalies_router
 from app.api.assistant import router as assistant_router
 from app.api.reports import router as reports_router
+from app.api.notifications import router as notifications_router
+from app.api.face_kiosk import router as face_kiosk_router
+from app.services.face_service import initialize_face_engine
 
 
 def create_app() -> FastAPI:
     settings.validate_runtime_security()
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if settings.face_auto_load_on_startup:
+            initialize_face_engine()
+        yield
+
     application = FastAPI(
         title=settings.app_name,
         version=settings.version,
         description="HR Attendance Copilot Backend API",
+        lifespan=lifespan,
     )
 
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
 
@@ -46,6 +57,8 @@ def create_app() -> FastAPI:
     application.include_router(anomalies_router)
     application.include_router(assistant_router)
     application.include_router(reports_router)
+    application.include_router(notifications_router)
+    application.include_router(face_kiosk_router)
     return application
 
 

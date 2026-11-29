@@ -20,7 +20,10 @@ class Settings(BaseModel):
     allow_manager_employee_read: bool = os.getenv("ALLOW_MANAGER_EMPLOYEE_READ", "true").lower() == "true"
     cors_origins: List[str] = [
         origin.strip()
-        for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+        for origin in os.getenv(
+            "CORS_ORIGINS",
+            "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174",
+        ).split(",")
         if origin.strip()
     ]
 
@@ -30,6 +33,7 @@ class Settings(BaseModel):
     lunch_break_hours: float = 1.0
     standard_work_hours: float = 8.0
     late_grace_minutes: int = 5
+    company_timezone: str = os.getenv("COMPANY_TIMEZONE", "Asia/Ho_Chi_Minh")
     ai_query_timeout_seconds: int = 3
     ai_query_max_rows: int = 200
 
@@ -38,6 +42,55 @@ class Settings(BaseModel):
     llm_model: str = os.getenv("LLM_MODEL", "gemini-2.5-flash")
     llm_timeout_seconds: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "12.0"))
     llm_max_retries: int = int(os.getenv("LLM_MAX_RETRIES", "2"))
+
+    # Face Recognition & Separate Face Attendance Kiosk settings
+    face_model_name: str = os.getenv("FACE_MODEL_NAME", "buffalo_l")
+    face_model_version: str = os.getenv("FACE_MODEL_VERSION", "v1")
+    face_model_root: str = os.getenv("FACE_MODEL_ROOT", "")
+    face_onnx_provider: str = os.getenv("FACE_ONNX_PROVIDER", "CPUExecutionProvider")
+    face_embedding_dim: int = int(os.getenv("FACE_EMBEDDING_DIM", "512"))
+    face_min_face_size: int = int(os.getenv("FACE_MIN_FACE_SIZE", "80"))
+    face_min_brightness: float = float(os.getenv("FACE_MIN_BRIGHTNESS", "40.0"))
+    face_max_image_bytes: int = int(os.getenv("FACE_MAX_IMAGE_BYTES", str(2 * 1024 * 1024)))
+    face_max_image_pixels: int = int(os.getenv("FACE_MAX_IMAGE_PIXELS", "12000000"))
+    face_match_threshold: float = float(os.getenv("FACE_MATCH_THRESHOLD", "0.45"))
+    face_second_best_margin: float = float(os.getenv("FACE_SECOND_BEST_MARGIN", "0.06"))
+    face_enroll_min_samples: int = int(os.getenv("FACE_ENROLL_MIN_SAMPLES", "3"))
+    face_enroll_max_samples: int = int(os.getenv("FACE_ENROLL_MAX_SAMPLES", "6"))
+    face_enroll_consistency: float = float(os.getenv("FACE_ENROLL_CONSISTENCY", "0.35"))
+    face_duplicate_threshold: float = float(os.getenv("FACE_DUPLICATE_THRESHOLD", "0.55"))
+    face_auto_load_on_startup: bool = os.getenv("FACE_AUTO_LOAD_ON_STARTUP", "false").lower() == "true"
+
+    # Liveness Detection & Optional Presentation Attack Detection (PAD) ONNX settings
+    face_liveness_min_frames: int = int(os.getenv("FACE_LIVENESS_MIN_FRAMES", "3"))
+    face_liveness_max_frames: int = int(os.getenv("FACE_LIVENESS_MAX_FRAMES", "6"))
+    face_liveness_min_score: float = float(os.getenv("FACE_LIVENESS_MIN_SCORE", "0.55"))
+    face_liveness_consistency_threshold: float = float(os.getenv("FACE_LIVENESS_CONSISTENCY_THRESHOLD", "0.55"))
+    face_pad_model_path: str = os.getenv("FACE_PAD_MODEL_PATH", "")
+    face_pad_threshold: float = float(os.getenv("FACE_PAD_THRESHOLD", "0.60"))
+
+    # Kiosk device session & cookie settings (persistent HttpOnly cookies; NEVER store secrets in JS)
+    kiosk_pairing_ttl_minutes: int = int(os.getenv("KIOSK_PAIRING_TTL_MINUTES", "15"))
+    kiosk_session_ttl_minutes: int = int(os.getenv("KIOSK_SESSION_TTL_MINUTES", "720"))
+    kiosk_refresh_ttl_hours: int = int(os.getenv("KIOSK_REFRESH_TTL_HOURS", "720"))
+    kiosk_cookie_secure: bool = os.getenv(
+        "KIOSK_COOKIE_SECURE",
+        "true" if os.getenv("APP_ENV", "development").lower() == "production" else "false",
+    ).lower() == "true"
+    kiosk_cookie_samesite: str = os.getenv("KIOSK_COOKIE_SAMESITE", "lax")
+    kiosk_cookie_domain: str = os.getenv("KIOSK_COOKIE_DOMAIN", "")
+    kiosk_online_timeout_seconds: int = int(os.getenv("KIOSK_ONLINE_TIMEOUT_SECONDS", "120"))
+
+    # Kiosk auto check-in/check-out policy defaults (can be tuned via system_settings / env)
+    kiosk_auto_punch_enabled: bool = os.getenv("KIOSK_AUTO_PUNCH_ENABLED", "true").lower() == "true"
+    kiosk_checkin_window_start: str = os.getenv("KIOSK_CHECKIN_WINDOW_START", "06:00")
+    kiosk_checkin_window_end: str = os.getenv("KIOSK_CHECKIN_WINDOW_END", "13:00")
+    kiosk_checkout_earliest_time: str = os.getenv("KIOSK_CHECKOUT_EARLIEST_TIME", "12:00")
+    kiosk_min_checkout_after_checkin_minutes: int = int(
+        os.getenv("KIOSK_MIN_CHECKOUT_AFTER_CHECKIN_MINUTES", "15")
+    )
+    kiosk_employee_cooldown_seconds: int = int(os.getenv("KIOSK_EMPLOYEE_COOLDOWN_SECONDS", "60"))
+    kiosk_scan_interval_ms: int = int(os.getenv("KIOSK_SCAN_INTERVAL_MS", "1800"))
 
     def validate_runtime_security(self) -> None:
         """Refuse insecure startup in production with default/short JWT secret."""
@@ -49,6 +102,10 @@ class Settings(BaseModel):
             ):
                 raise RuntimeError(
                     "SECURITY ERROR: JWT_SECRET_KEY phải được cấu hình riêng tối thiểu 32 ký tự khi APP_ENV=production."
+                )
+            if "*" in self.cors_origins:
+                raise RuntimeError(
+                    "SECURITY ERROR: Không được dùng CORS wildcard '*' khi bật allow_credentials=True trong production."
                 )
 
 

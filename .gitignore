@@ -4,6 +4,9 @@
 .env.*.local
 backend/.env
 frontend/.env
+kiosk-frontend/.env
+*.key
+*.pem
 
 # Python
 __pycache__/
@@ -27,9 +30,18 @@ build/
 node_modules/
 frontend/node_modules/
 frontend/dist/
+kiosk-frontend/node_modules/
+kiosk-frontend/dist/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Media recordings
+# Media recordings & large ML model binaries/caches
 *.mp4
+*.onnx
+experiments/face_webcam_demo/models/
+experiments/face_webcam_demo/data/
+experiments/insightface_test/.cache/
+
+# Isolated InsightFace research checkout (managed as its own Git repository)
+third_party/insightface/

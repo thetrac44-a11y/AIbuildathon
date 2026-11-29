@@ -245,11 +245,117 @@ CREATE TABLE IF NOT EXISTS kiosk_devices (
     location_name TEXT NULL,
     branch_name TEXT NULL,
     assigned_user_id TEXT NULL,
+    device_secret_hash TEXT NULL,
+    device_status TEXT NOT NULL DEFAULT 'pending_activation' CHECK (device_status IN ('pending_activation', 'active', 'disabled')),
+    pairing_code_hash TEXT NULL,
+    pairing_code_expires_at TEXT NULL,
+    pairing_code_used_at TEXT NULL,
+    activated_at TEXT NULL,
+    deactivated_at TEXT NULL,
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     last_seen_at TEXT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
     FOREIGN KEY (assigned_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS kiosk_device_sessions (
+    session_id TEXT PRIMARY KEY,
+    kiosk_device_id TEXT NOT NULL,
+    access_token_hash TEXT NOT NULL UNIQUE,
+    refresh_token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    refresh_expires_at TEXT NOT NULL,
+    revoked_at TEXT NULL,
+    last_used_at TEXT NULL,
+    client_ip TEXT NULL,
+    user_agent TEXT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    FOREIGN KEY (kiosk_device_id) REFERENCES kiosk_devices(kiosk_device_id) ON UPDATE CASCADE ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS attendance_policies (
+    policy_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    policy_name TEXT NOT NULL,
+    department_id TEXT NULL,
+    timezone_name TEXT NOT NULL DEFAULT 'Asia/Ho_Chi_Minh',
+    work_start TEXT NOT NULL DEFAULT '08:30:00',
+    work_end TEXT NOT NULL DEFAULT '17:30:00',
+    break_minutes INTEGER NOT NULL DEFAULT 60 CHECK (break_minutes >= 0),
+    grace_late_minutes INTEGER NOT NULL DEFAULT 5 CHECK (grace_late_minutes >= 0),
+    target_work_hours REAL NOT NULL DEFAULT 8.0 CHECK (target_work_hours > 0),
+    effective_from TEXT NOT NULL DEFAULT '2026-01-01',
+    effective_to TEXT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_by_user_id TEXT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    FOREIGN KEY (department_id) REFERENCES departments(department_id) ON UPDATE CASCADE ON DELETE RESTRICT,
+    FOREIGN KEY (created_by_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS face_consent_records (
+    consent_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    employee_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('given', 'withdrawn')),
+    purpose TEXT NOT NULL,
+    consent_version TEXT NOT NULL DEFAULT 'v1.0',
+    notice_snapshot TEXT NOT NULL,
+    recorded_by_user_id TEXT NULL,
+    recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    withdrawal_reason TEXT NULL,
+    evidence_reference TEXT NULL,
+    FOREIGN KEY (employee_id) REFERENCES employees(employee_id) ON UPDATE CASCADE ON DELETE RESTRICT,
+    FOREIGN KEY (recorded_by_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS face_profiles (
+    employee_id TEXT PRIMARY KEY,
+    embedding_ciphertext TEXT NOT NULL,
+    model_provider TEXT NOT NULL DEFAULT 'insightface',
+    model_name TEXT NOT NULL DEFAULT 'buffalo_l',
+    model_version TEXT NOT NULL DEFAULT 'v1',
+    model_checksum TEXT NULL,
+    embedding_dimension INTEGER NOT NULL DEFAULT 512 CHECK (embedding_dimension > 0),
+    preprocessing_version TEXT NOT NULL DEFAULT 'v1',
+    threshold_version TEXT NOT NULL DEFAULT 'v1',
+    consent_given INTEGER NOT NULL DEFAULT 0 CHECK (consent_given IN (0, 1)),
+    consent_at TEXT NULL,
+    consent_version TEXT NULL,
+    latest_consent_id INTEGER NULL,
+    enrolled_by_user_id TEXT NOT NULL,
+    sample_count INTEGER NOT NULL DEFAULT 3 CHECK (sample_count >= 1),
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    enrolled_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    CHECK (consent_given = 0 OR consent_at IS NOT NULL),
+    CHECK (is_active = 0 OR consent_given = 1),
+    FOREIGN KEY (employee_id) REFERENCES employees(employee_id) ON UPDATE CASCADE ON DELETE RESTRICT,
+    FOREIGN KEY (latest_consent_id) REFERENCES face_consent_records(consent_id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (enrolled_by_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS face_scan_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kiosk_user_id TEXT NULL,
+    kiosk_device_id TEXT NULL,
+    employee_id TEXT NULL,
+    attendance_id INTEGER NULL,
+    similarity_score REAL NULL,
+    second_best_score REAL NULL,
+    liveness_status TEXT NOT NULL DEFAULT 'not_checked' CHECK (liveness_status IN ('live', 'spoof', 'input_rejected', 'not_checked', 'error')),
+    liveness_score REAL NULL,
+    model_name TEXT NOT NULL DEFAULT 'buffalo_l',
+    model_version TEXT NOT NULL DEFAULT 'v1',
+    action TEXT NOT NULL CHECK (action IN ('check_in', 'check_out', 'none')),
+    result TEXT NOT NULL CHECK (result IN ('success', 'unrecognized', 'ambiguous', 'duplicate', 'blocked', 'liveness_failed', 'input_rejected', 'error')),
+    failure_code TEXT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    FOREIGN KEY (kiosk_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (kiosk_device_id) REFERENCES kiosk_devices(kiosk_device_id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (employee_id) REFERENCES employees(employee_id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (attendance_id) REFERENCES attendance(id) ON UPDATE CASCADE ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS company_documents (
@@ -318,6 +424,29 @@ CREATE TABLE IF NOT EXISTS ai_messages (
 );
 
 -- =============================================================================
+-- 2D. NOTIFICATION CENTER TABLE (SPRINT 3 — SYNCED WITH SUPABASE public.notifications)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS notifications (
+    notification_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    notification_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    link_path TEXT NULL,
+    related_entity_type TEXT NULL,
+    related_entity_id TEXT NULL,
+    priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high', 'urgent')),
+    is_read INTEGER NOT NULL DEFAULT 0 CHECK (is_read IN (0, 1)),
+    read_at TEXT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    expires_at TEXT NULL,
+    dedup_key TEXT NULL,
+    CHECK (is_read = 0 OR read_at IS NOT NULL),
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE CASCADE
+);
+
+-- =============================================================================
 -- 3. INDEXES
 -- =============================================================================
 
@@ -337,6 +466,14 @@ CREATE INDEX IF NOT EXISTS idx_query_audit_asked ON query_audit_log(asked_at);
 CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at);
 CREATE INDEX IF NOT EXISTS idx_ai_conversations_user_updated ON ai_conversations(user_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_ai_messages_conv_id ON ai_messages(conversation_id, message_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id, created_at DESC) WHERE is_read = 0;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_dedup_key ON notifications(dedup_key) WHERE dedup_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_kiosk_sessions_device ON kiosk_device_sessions(kiosk_device_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_face_profiles_active ON face_profiles(is_active, consent_given);
+CREATE INDEX IF NOT EXISTS idx_face_scan_logs_created ON face_scan_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_face_scan_logs_device ON face_scan_logs(kiosk_device_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_face_scan_logs_employee ON face_scan_logs(employee_id, created_at DESC);
 
 -- =============================================================================
 -- 4. SAFE ALLOWLIST VIEWS FOR AI & REPORTING

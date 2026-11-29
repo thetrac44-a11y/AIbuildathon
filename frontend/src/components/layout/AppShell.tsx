@@ -21,7 +21,6 @@ import {
   SlidersHorizontal,
   Menu,
   X,
-  Bell,
   ChevronLeft,
   ChevronRight,
   LogOut,
@@ -33,11 +32,11 @@ import {
   getDataScopeLabel,
   getScreenTitle,
   getVisibleNavGroups,
-  hasAnyPermission,
   SITEMAP_SCREENS,
 } from '../../config/navigation';
 import { AVAILABLE_PERIODS, useAuth } from '../../context/AuthContext';
 import { NavIconName } from '../../types/navigation';
+import { NotificationBell } from './NotificationBell';
 
 const iconMap: Record<NavIconName, React.ReactNode> = {
   LayoutDashboard: <LayoutDashboard className="w-4 h-4 shrink-0" />,
@@ -75,8 +74,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     .find((s) => location.pathname === s.path || location.pathname.startsWith(`${s.path}/`));
   const pageTitle = currentScreen ? getScreenTitle(currentScreen, user.role) : 'Tổng quan';
   const showPeriodFilter = currentScreen?.syncPeriodFilter ?? false;
-  const canViewAnomalies = hasAnyPermission(user, ['anomaly.read.self', 'anomaly.read.department', 'anomaly.read.all']);
-  const canViewAudit = hasAnyPermission(user, ['audit.read', 'audit.read.business']);
   const dataScopeText = getDataScopeLabel(user.role);
 
   const renderSidebarContent = (isMobile = false) => (
@@ -232,23 +229,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 ))}
               </select>
             )}
-            {canViewAnomalies ? (
-              <Link
-                to="/anomalies"
-                aria-label="Cảnh báo bất thường"
-                className="p-2 rounded-lg border border-brand-border bg-white text-slate-600 hover:bg-brand-bg relative"
-              >
-                <Bell className="w-4 h-4" />
-              </Link>
-            ) : canViewAudit ? (
-              <Link
-                to="/admin/audit"
-                aria-label="Nhật ký kiểm toán"
-                className="p-2 rounded-lg border border-brand-border bg-white text-slate-600 hover:bg-brand-bg relative"
-              >
-                <ScrollText className="w-4 h-4" />
-              </Link>
-            ) : null}
+            <NotificationBell />
             <Link
               to="/profile"
               className="w-8 h-8 rounded-full bg-brand-blue/15 text-brand-blue font-bold text-xs flex items-center justify-center hover:bg-brand-blue/25"

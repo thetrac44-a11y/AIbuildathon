@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FaceFlow · InsightFace Webcam Demo</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-mark">F</div><div><strong>FaceFlow</strong><span>INSIGHTFACE DEMO</span></div></div>
+      <div class="nav-label">KHÔNG GIAN THỬ NGHIỆM</div>
+      <nav aria-label="Điều hướng chính">
+        <button class="nav-item active" data-view="dashboard">Tổng quan</button>
+        <button class="nav-item" data-view="kiosk">Face Kiosk</button>
+        <button class="nav-item" data-view="register">Đăng ký nhân viên</button>
+        <button class="nav-item" data-view="employees">Danh sách nhân viên</button>
+        <button class="nav-item" data-view="attendance">Lịch sử chấm công</button>
+        <button class="nav-item" data-view="settings">Cài đặt</button>
+      </nav>
+      <div class="sidebar-foot"><span class="status-dot" id="sidebarDot"></span><span id="sidebarStatus">Đang kết nối model...</span><small>Chỉ chạy cục bộ · Không dùng dữ liệu HR</small></div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar"><div><p class="eyebrow">WEBCAM ATTENDANCE DEMO</p><h1 id="pageTitle">Tổng quan</h1></div><div class="top-status"><span class="status-dot" id="topDot"></span><span id="topStatus">Đang kiểm tra</span></div></header>
+      <main>
+        <section class="view active" id="view-dashboard">
+          <div class="section-head"><div><h2>Tình hình hôm nay</h2><p>Dữ liệu thực trong SQLite riêng của demo.</p></div><span class="date-chip" id="todayLabel">—</span></div>
+          <div class="stat-grid">
+            <article class="stat"><span>Nhân viên hoạt động</span><strong id="statEmployees">—</strong><small>Hồ sơ đã tạo</small></article>
+            <article class="stat"><span>Check-in hôm nay</span><strong id="statIn">—</strong><small>Lượt vào hợp lệ</small></article>
+            <article class="stat"><span>Check-out hôm nay</span><strong id="statOut">—</strong><small>Lượt ra hợp lệ</small></article>
+            <article class="stat warn"><span>Nhận diện thất bại</span><strong id="statFailed">—</strong><small>Hôm nay</small></article>
+          </div>
+          <div class="panel"><div class="panel-heading"><div><h3>Chấm công gần nhất</h3><p>Cập nhật sau mỗi lượt check-in hoặc check-out.</p></div><button class="text-button" data-view="attendance">Xem lịch sử</button></div><div id="recentTable" class="table-wrap"></div></div>
+        </section>
+
+        <section class="view" id="view-kiosk">
+          <div class="section-head"><div><h2>Face Kiosk</h2><p>Mở webcam, nhận diện một khuôn mặt, sau đó chấm công.</p></div></div>
+          <div class="kiosk-grid">
+            <div class="panel camera-panel">
+              <div class="panel-heading"><div><h3>Camera trực tiếp</h3><p id="kioskCameraStatus">Camera đang tắt</p></div><span class="live-badge" id="kioskLive">OFFLINE</span></div>
+              <div class="video-box"><video id="kioskVideo" autoplay playsinline muted></video><canvas id="kioskOverlay"></canvas><div class="video-placeholder" id="kioskPlaceholder"><div class="placeholder-icon">▣</div><strong>Camera chưa bật</strong><span>Cho phép trình duyệt truy cập webcam để bắt đầu.</span></div></div>
+              <div class="camera-toolbar"><label>Thiết bị camera<select id="kioskDevices"><option value="">Camera mặc định</option></select></label><div class="button-row"><button class="btn primary" id="kioskStart">Bật camera</button><button class="btn secondary" id="kioskStop" disabled>Tắt camera</button></div></div>
+              <p class="camera-hint" id="kioskHint">Bản xem trước quét tối đa 2 frame/giây.</p>
+            </div>
+            <div class="panel recognition-panel">
+              <div class="panel-heading"><div><h3>Trạng thái nhận diện</h3><p>Chỉ chấm công khi server nhận diện thành công.</p></div></div>
+              <div class="identity-empty" id="identityEmpty"><div class="identity-symbol">◎</div><strong>Chưa nhận diện</strong><span>Đứng một mình trước camera và nhấn nút bên dưới.</span></div>
+              <div class="identity-card" id="identityCard" hidden><img id="identityPhoto" alt="Ảnh chụp hiện tại, chỉ hiển thị tạm thời"><div><span class="recognition-label">ĐÃ NHẬN DIỆN</span><h3 id="identityName">—</h3><p id="identityCode">—</p><p id="identityDepartment">—</p><p>Điểm tương đồng: <strong id="identityScore">—</strong></p></div></div>
+              <button class="btn primary full" id="recognizeButton" disabled>Nhận diện khuôn mặt</button>
+              <div class="button-row attendance-buttons"><button class="btn check-in" id="checkInButton" disabled>CHECK-IN</button><button class="btn check-out" id="checkOutButton" disabled>CHECK-OUT</button></div>
+              <div class="message" id="kioskMessage" role="status" aria-live="polite">Chưa có thao tác.</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="view" id="view-register">
+          <div class="section-head"><div><h2>Đăng ký nhân viên</h2><p>Tạo hồ sơ, xác nhận đồng ý, rồi thu thập 4 frame từ webcam thật.</p></div></div>
+          <div class="register-grid">
+            <div class="panel"><h3>Thông tin nhân viên</h3><p class="subtext">Dùng người thử nghiệm đã đồng ý. Ảnh gốc không được lưu.</p>
+              <form id="employeeForm" class="form-grid">
+                <label>Mã nhân viên<input name="employee_code" required maxlength="32" placeholder="VD: DEMO001"></label>
+                <label>Họ và tên<input name="full_name" required maxlength="120" placeholder="Nguyễn Văn A"></label>
+                <label>Phòng ban<input name="department" required maxlength="100" placeholder="Bộ phận thử nghiệm"></label>
+                <label>Chức vụ<input name="position" required maxlength="100" placeholder="Nhân viên"></label>
+                <button class="btn secondary full" type="submit">Tạo hồ sơ nhân viên</button>
+              </form>
+              <div class="selected-employee" id="selectedEmployee">Chưa chọn nhân viên để đăng ký khuôn mặt.</div>
+              <label class="consent"><input type="checkbox" id="consentCheck"><span>Tôi xác nhận người trước camera đã đồng ý thu thập embedding khuôn mặt cho demo này.</span></label>
+              <div class="progress-track"><div id="enrollProgressBar"></div></div><p class="progress-label" id="enrollProgress">0 / 4 frame</p>
+              <button class="btn primary full" id="enrollButton" disabled>Bắt đầu đăng ký khuôn mặt</button>
+              <div class="message" id="registerMessage" role="status" aria-live="polite">Tạo hồ sơ nhân viên để bắt đầu.</div>
+            </div>
+            <div class="panel camera-panel"><div class="panel-heading"><div><h3>Camera đăng ký</h3><p id="registerCameraStatus">Camera đang tắt</p></div><span class="live-badge" id="registerLive">OFFLINE</span></div>
+              <div class="video-box"><video id="registerVideo" autoplay playsinline muted></video><canvas id="registerOverlay"></canvas><div class="video-placeholder" id="registerPlaceholder"><div class="placeholder-icon">◉</div><strong>Nhìn thẳng camera</strong><span>Giữ một khuôn mặt rõ và đủ sáng trong khung hình.</span></div></div>
+              <div class="camera-toolbar"><label>Thiết bị camera<select id="registerDevices"><option value="">Camera mặc định</option></select></label><div class="button-row"><button class="btn primary" id="registerStart">Bật camera</button><button class="btn secondary" id="registerStop" disabled>Tắt camera</button></div></div>
+              <p class="camera-hint" id="registerHint">Hệ thống sẽ chụp 4 frame cách nhau khoảng 0,8 giây.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="view" id="view-employees"><div class="section-head"><div><h2>Danh sách nhân viên</h2><p>Quản lý hồ sơ thử nghiệm và trạng thái khuôn mặt.</p></div><button class="btn primary" data-view="register">Thêm nhân viên</button></div><div class="panel"><div id="employeesTable" class="table-wrap"></div><div class="message" id="employeesMessage" role="status" aria-live="polite"></div></div></section>
+
+        <section class="view" id="view-attendance"><div class="section-head"><div><h2>Lịch sử chấm công</h2><p>Dữ liệu check-in/check-out lưu trong SQLite của demo.</p></div></div><div class="panel"><form id="attendanceFilter" class="filter-bar"><label>Ngày<input type="date" name="work_date"></label><label>Mã nhân viên<input name="employee_code" placeholder="Tất cả"></label><button class="btn secondary" type="submit">Lọc kết quả</button><button class="btn ghost" type="button" id="clearFilter">Xóa lọc</button></form><div id="attendanceTable" class="table-wrap"></div></div></section>
+
+        <section class="view" id="view-settings"><div class="section-head"><div><h2>Cài đặt demo</h2><p>Thông số thử nghiệm và giới hạn vận hành.</p></div></div><div class="settings-grid"><div class="panel"><h3>Model & nhận diện</h3><div class="setting-row"><span>Model</span><strong id="settingModel">—</strong></div><div class="setting-row"><span>Provider</span><strong id="settingProvider">—</strong></div><div class="setting-row"><span>Ngưỡng cosine thử nghiệm</span><strong id="settingThreshold">—</strong></div><div class="setting-row"><span>Khoảng cách kết quả thứ hai</span><strong id="settingMargin">—</strong></div><p class="subtext">Các ngưỡng này chưa được hiệu chuẩn bằng bộ dữ liệu của bạn. Không dùng điểm nhận diện để khẳng định độ chính xác.</p></div><div class="panel"><h3>Camera & dữ liệu</h3><label>Tần suất xem trước<select id="fpsSelect"><option value="1">1 frame/giây</option><option value="2" selected>2 frame/giây</option><option value="3">3 frame/giây</option></select></label><p class="subtext">Ảnh webcam chỉ được gửi về máy chủ cục bộ, không lưu ảnh gốc. Embedding được mã hóa trước khi ghi SQLite.</p><p class="subtext">Để xóa toàn bộ dữ liệu thử nghiệm: tắt ứng dụng, rồi xóa <code>data/demo.db</code> và <code>data/face.key</code>. Mất khóa sẽ không giải mã được hồ sơ cũ.</p><p class="subtext">Một lượt check-in/check-out mỗi người mỗi ngày. Demo không xử lý ca qua đêm, nhiều ca hay chống giả mạo ảnh/video.</p></div></div></section>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

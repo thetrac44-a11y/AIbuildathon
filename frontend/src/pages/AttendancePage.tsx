@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pencil, X } from 'lucide-react';
+import { Pencil, RefreshCw, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../config/navigation';
 import { apiFetch, ApiError } from '../lib/api';
@@ -9,6 +9,19 @@ import { DataTable, ColumnDef } from '../components/ui/DataTable';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+
+const SOURCE_LABELS: Record<string, string> = {
+  face_kiosk: 'Face Kiosk',
+  excel_import: 'Excel / CSV',
+  hr_adjusted: 'HR điều chỉnh',
+  manual: 'Thủ công',
+  biometric: 'Sinh trắc học cũ',
+  leave_system: 'Hệ thống nghỉ phép',
+};
+
+function formatAttendanceSource(src: string): string {
+  return SOURCE_LABELS[src] || src;
+}
 
 interface AttendanceRow {
   id: number;
@@ -50,6 +63,7 @@ export const AttendancePage: React.FC = () => {
   const canAdjustAttendance = hasPermission(user, 'attendance.adjust') && user?.role === 'hr';
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [resp, setResp] = useState<AttendanceResponse | null>(null);
   const [selectedRow, setSelectedRow] = useState<AttendanceRow | null>(null);
@@ -111,6 +125,7 @@ export const AttendancePage: React.FC = () => {
         page: String(page),
         page_size: '25',
       });
+      if (sourceFilter !== 'all') qs.set('source', sourceFilter);
       if (search.trim()) qs.set('search', search.trim());
       const data = await apiFetch<AttendanceResponse>(`/attendance?${qs.toString()}`);
       setResp(data);
@@ -119,11 +134,11 @@ export const AttendancePage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [selectedPeriod, statusFilter, search, page]);
+  }, [selectedPeriod, statusFilter, sourceFilter, search, page]);
 
   useEffect(() => {
     setPage(1);
-  }, [selectedPeriod, statusFilter, search]);
+  }, [selectedPeriod, statusFilter, sourceFilter, search]);
 
   useEffect(() => {
     loadData();
@@ -142,7 +157,16 @@ export const AttendancePage: React.FC = () => {
     { key: 'check_out', header: 'Giờ ra', render: (r) => (r.check_out ? r.check_out.slice(11) : '—') },
     { key: 'work_hours', header: 'Giờ công', render: (r) => `${r.work_hours}h` },
     { key: 'status', header: 'Trạng thái', render: renderAttendanceBadge },
-    { key: 'source', header: 'Nguồn' },
+    {
+      key: 'source',
+      header: 'Nguồn',
+      render: (r) =>
+        r.source === 'face_kiosk' ? (
+          <StatusBadge label="Face Kiosk" variant="info" />
+        ) : (
+          <span className="text-xs text-slate-600">{formatAttendanceSource(r.source)}</span>
+        ),
+    },
   ];
 
   return (
@@ -170,6 +194,31 @@ export const AttendancePage: React.FC = () => {
           { value: 'on_leave', label: 'Nghỉ phép' },
           { value: 'absent', label: 'Vắng mặt' },
         ]}
+        actions={
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Lọc nguồn chấm công"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-lg border border-brand-border bg-white text-xs text-slate-700"
+            >
+              <option value="all">Tất cả nguồn</option>
+              <option value="face_kiosk">Face Kiosk</option>
+              <option value="excel_import">Excel / CSV</option>
+              <option value="hr_adjusted">HR điều chỉnh</option>
+              <option value="manual">Thủ công</option>
+              <option value="biometric">Sinh trắc học cũ</option>
+              <option value="leave_system">Hệ thống nghỉ phép</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-brand-border bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Làm mới
+            </button>
+          </div>
+        }
       />
 
       {error && <ErrorState message={error} onRetry={loadData} />}

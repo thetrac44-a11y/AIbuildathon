@@ -12,6 +12,7 @@ from app.services.rag_chunker import DEFAULT_CHUNK_OVERLAP, chunk_document_text
 from app.services.rag_document_processor import (
     ExtractedDocument,
     RagDocumentProcessingError,
+    extract_file_type_label,
     prepare_raw_text_document,
     validate_and_extract_file,
 )
@@ -481,29 +482,212 @@ def archive_rag_document(
     actor_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Archive a document non-destructively so it is excluded from active policy retrieval."""
+    res = toggle_rag_document_status(conn=conn, doc_id=doc_id, is_active=False, actor_user_id=actor_user_id)
+    return {"status": "ok", "document_id": doc_id, "new_status": res["new_status"]}
+
+
+def toggle_rag_document_status(
+    conn: Any,
+    doc_id: int,
+    is_active: bool,
+    actor_user_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Activate or deactivate (archive) a RAG document safely without deleting chunks or corrupting other docs."""
     doc = conn.execute(
-        "SELECT document_id, title, version_label, status FROM company_documents WHERE document_id = ?",
+        """
+        SELECT d.document_id, d.title, d.version_label, d.status, COALESCE(d.is_current, 1) AS is_current,
+               (SELECT COUNT(*) FROM document_chunks c WHERE c.document_id = d.document_id) AS chunk_count
+        FROM company_documents d
+        WHERE d.document_id = ?
+        """,
         (doc_id,),
     ).fetchone()
     if not doc:
         raise KeyError(f"Không tìm thấy tài liệu RAG #{doc_id}.")
 
+    if is_active:
+        if doc["status"] == "failed" or int(doc["chunk_count"] or 0) <= 0:
+            raise RagDocumentProcessingError(
+                f"Tài liệu #{doc_id} chưa được đánh chỉ mục thành công (0 chunks hoặc trạng thái lỗi). "
+                "Vui lòng Re-index hoặc tải lên lại trước khi kích hoạt."
+            )
+        new_status = "active"
+        new_current = 1
+        action_name = "activate_rag_document"
+    else:
+        new_status = "archived"
+        new_current = 0
+        action_name = "archive_rag_document"
+
     conn.execute(
-        "UPDATE company_documents SET status = 'archived', is_current = 0 WHERE document_id = ?",
-        (doc_id,),
+        "UPDATE company_documents SET status = ?, is_current = ? WHERE document_id = ?",
+        (new_status, new_current, doc_id),
     )
     if actor_user_id:
         write_activity_log(
             conn,
             actor_user_id=actor_user_id,
-            action="archive_rag_document",
+            action=action_name,
             entity_type="company_document",
             entity_id=str(doc_id),
-            before_obj={"status": doc["status"]},
-            after_obj={"status": "archived", "is_current": 0},
+            before_obj={"status": doc["status"], "is_current": int(doc["is_current"])},
+            after_obj={"status": new_status, "is_current": new_current},
         )
     conn.commit()
-    return {"status": "ok", "document_id": doc_id, "new_status": "archived"}
+    return {
+        "status": "ok",
+        "document_id": doc_id,
+        "new_status": new_status,
+        "is_active": bool(is_active),
+        "is_current": bool(new_current),
+    }
+
+
+def delete_rag_document_safe(
+    conn: Any,
+    doc_id: int,
+    actor_user_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Atomically delete a RAG document together with all its document_chunks and clear supersedes links."""
+    doc = conn.execute(
+        """
+        SELECT document_id, title, original_file_name, document_type, version_label, status
+        FROM company_documents
+        WHERE document_id = ?
+        """,
+        (doc_id,),
+    ).fetchone()
+    if not doc:
+        raise KeyError(f"Không tìm thấy tài liệu RAG #{doc_id}.")
+
+    try:
+        conn.execute(
+            "UPDATE company_documents SET supersedes_document_id = NULL WHERE supersedes_document_id = ?",
+            (doc_id,),
+        )
+        cur_chunks = conn.execute("DELETE FROM document_chunks WHERE document_id = ?", (doc_id,))
+        deleted_chunks = int(cur_chunks.rowcount or 0)
+        conn.execute("DELETE FROM company_documents WHERE document_id = ?", (doc_id,))
+        if actor_user_id:
+            write_activity_log(
+                conn,
+                actor_user_id=actor_user_id,
+                action="delete_rag_document",
+                entity_type="company_document",
+                entity_id=str(doc_id),
+                before_obj={
+                    "document_id": int(doc["document_id"]),
+                    "title": doc["title"],
+                    "original_file_name": doc["original_file_name"],
+                    "document_type": doc["document_type"],
+                    "version_label": doc["version_label"],
+                    "status": doc["status"],
+                    "deleted_chunks": deleted_chunks,
+                },
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+    return {
+        "status": "ok",
+        "deleted_document_id": doc_id,
+        "deleted_chunks": deleted_chunks,
+    }
+
+
+def _sanitize_public_doc_metadata(meta: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip any internal storage/filesystem path fields from document metadata returned to clients."""
+    forbidden_keys = {"storage_path", "storage_bucket", "local_path", "file_path"}
+    return {k: v for k, v in meta.items() if k not in forbidden_keys}
+
+
+def get_rag_document_detail(conn: Any, doc_id: int) -> Dict[str, Any]:
+    """Return full sanitized RAG document detail (extracted content, indexing status, error info, and chunks)."""
+    row = conn.execute(
+        """
+        SELECT d.document_id, d.title, d.original_file_name,
+               d.document_type, d.version_label, d.status, d.checksum_sha256,
+               d.uploaded_by_user_id, u.username AS uploaded_by_username,
+               e.full_name AS uploaded_by_name,
+               d.uploaded_at, d.processed_at, d.metadata, d.source_content,
+               COALESCE(d.visibility, 'all') AS visibility,
+               d.effective_from, d.effective_to,
+               COALESCE(d.is_current, 1) AS is_current,
+               d.supersedes_document_id
+        FROM company_documents d
+        LEFT JOIN users u ON u.user_id = d.uploaded_by_user_id
+        LEFT JOIN employees e ON e.employee_id = u.employee_id
+        WHERE d.document_id = ?
+        """,
+        (doc_id,),
+    ).fetchone()
+    if not row:
+        raise KeyError(f"Không tìm thấy tài liệu RAG #{doc_id}.")
+
+    pg = is_postgres_connection(conn)
+    has_vec_expr = "(embedding IS NOT NULL)" if pg else "(embedding_json IS NOT NULL)"
+    chunk_rows = conn.execute(
+        f"""
+        SELECT chunk_id, document_id, chunk_index, content, embedding_model, embedding_dim,
+               {has_vec_expr} AS has_embedding, metadata, created_at
+        FROM document_chunks
+        WHERE document_id = ?
+        ORDER BY chunk_index ASC
+        """,
+        (doc_id,),
+    ).fetchall()
+
+    chunks: List[Dict[str, Any]] = []
+    for cr in chunk_rows:
+        citem = dict(cr)
+        citem["has_embedding"] = bool(citem.get("has_embedding"))
+        citem["metadata"] = _parse_json_meta(citem.get("metadata"))
+        chunks.append(citem)
+
+    raw_meta = _parse_json_meta(row["metadata"])
+    clean_meta = _sanitize_public_doc_metadata(raw_meta)
+    source_text = str(row["source_content"] or "")
+    if not source_text and chunks:
+        source_text = "\n\n".join(str(c["content"]) for c in chunks if c.get("content"))
+
+    status_val = str(row["status"] or "active")
+    is_curr = bool(row["is_current"])
+    return {
+        "document_id": int(row["document_id"]),
+        "title": str(row["title"]),
+        "original_file_name": str(row["original_file_name"]),
+        "file_type": extract_file_type_label(str(row["original_file_name"] or "")),
+        "document_type": str(row["document_type"]),
+        "version_label": row["version_label"] or "v1.0",
+        "status": status_val,
+        "is_current": is_curr,
+        "is_active": bool(status_val == "active" and is_curr),
+        "visibility": str(row["visibility"] or "all"),
+        "effective_from": row["effective_from"],
+        "effective_to": row["effective_to"],
+        "supersedes_document_id": row["supersedes_document_id"],
+        "checksum_sha256": row["checksum_sha256"],
+        "uploaded_by_user_id": row["uploaded_by_user_id"],
+        "uploaded_by_username": row["uploaded_by_username"],
+        "uploaded_by_name": row["uploaded_by_name"],
+        "uploaded_at": row["uploaded_at"],
+        "processed_at": row["processed_at"],
+        "chunk_count": len(chunks),
+        "byte_size": int(clean_meta.get("byte_size", 0) or 0),
+        "page_count": int(clean_meta.get("page_count", 1) or 1),
+        "char_count": int(clean_meta.get("char_count", len(source_text)) or len(source_text)),
+        "indexing_state": str(clean_meta.get("indexing_state") or ("indexed" if status_val == "active" else status_val)),
+        "processing_error": clean_meta.get("error"),
+        "embedding_model": clean_meta.get("embedding_model"),
+        "embedding_dim": clean_meta.get("embedding_dim"),
+        "injection_flagged_chunks": int(clean_meta.get("injection_flagged_chunks", 0) or 0),
+        "quarantined_chunks": int(clean_meta.get("quarantined_chunks", 0) or 0),
+        "source_content": source_text,
+        "metadata": clean_meta,
+        "chunks": chunks,
+    }
 
 
 def upgrade_placeholder_seed_documents(conn: Any) -> Dict[str, Any]:

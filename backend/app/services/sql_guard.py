@@ -62,11 +62,12 @@ FORBIDDEN_IDENTIFIERS = {
     "employees", "attendance", "leave_requests", "anomalies",
     "departments", "holidays", "overtime_requests", "positions",
     "roles", "permissions", "user_roles", "role_permissions",
-    "attendance_policies", "notifications", "kiosk_devices",
+    "attendance_policies", "notifications", "kiosk_devices", "kiosk_device_sessions",
     "face_profiles", "face_consent_records", "face_scan_logs",
     "company_documents", "document_chunks", "system_settings", "revoked_tokens",
-    # Sensitive employee PII excluded from v_employees
+    # Sensitive employee PII & biometric/device secrets excluded from AI SQL
     "email", "phone", "embedding_ciphertext", "device_secret_hash",
+    "pairing_code_hash", "access_token_hash", "refresh_token_hash",
 }
 
 FORBIDDEN_SQL_FUNCTIONS = {

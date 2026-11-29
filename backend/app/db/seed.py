@@ -84,6 +84,9 @@ def seed_database(db_path: Optional[Path | str] = None, reset: bool = False) -> 
         if reset and existing_emp > 0:
             conn.execute("PRAGMA foreign_keys = OFF;")
             for table in [
+                "notifications",
+                "ai_messages",
+                "ai_conversations",
                 "document_chunks",
                 "company_documents",
                 "kiosk_devices",

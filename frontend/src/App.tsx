@@ -30,6 +30,7 @@ const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage').then((m) => ({ 
 const RagKnowledgePage = lazy(() => import('./pages/RagKnowledgePage').then((m) => ({ default: m.RagKnowledgePage })));
 const SystemConfigPage = lazy(() => import('./pages/SystemConfigPage').then((m) => ({ default: m.SystemConfigPage })));
 const KioskDevicesPage = lazy(() => import('./pages/KioskDevicesPage').then((m) => ({ default: m.KioskDevicesPage })));
+const FaceManagementPage = lazy(() => import('./pages/FaceManagementPage').then((m) => ({ default: m.FaceManagementPage })));
 
 export const AppRoutes: React.FC = () => {
   const { user, isLoadingAuth } = useAuth();
@@ -188,6 +189,14 @@ export const AppRoutes: React.FC = () => {
           element={
             <RouteGuard screenId="system_config">
               <SystemConfigPage />
+            </RouteGuard>
+          }
+        />
+        <Route
+          path="/admin/face"
+          element={
+            <RouteGuard screenId="face_management">
+              <FaceManagementPage />
             </RouteGuard>
           }
         />

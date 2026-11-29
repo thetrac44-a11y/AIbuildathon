@@ -9,14 +9,15 @@ from fastapi.responses import Response
 
 from app.core.security import (
     AuthenticatedUser,
-    assert_department_access,
-    assert_employee_access,
+    assert_scoped_record_access,
     begin_write_transaction,
-    build_scope_filter,
+    build_effective_scope_filter,
     get_current_user,
     get_db_dependency,
     require_permissions,
     require_roles,
+    resolve_domain_effective_scope,
+    resolve_scoped_department_filter,
     write_activity_log,
 )
 from app.db.connection import is_postgres_connection
@@ -35,6 +36,12 @@ from app.services.import_service import (
     generate_template_xlsx,
     get_import_log_detail,
     stage_and_validate_import,
+)
+from app.services.notification_service import (
+    notify_attendance_updated,
+    notify_leave_cancelled,
+    notify_leave_created,
+    notify_leave_reviewed,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,6 +77,7 @@ def list_attendance(
     date_from: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     date_to: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     status_filter: Optional[str] = Query(default="all", alias="status"),
+    source: Optional[str] = Query(default=None),
     department_id: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
     page: int = Query(default=1, ge=1),
@@ -79,13 +87,21 @@ def list_attendance(
     ),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
-    effective_dept = assert_department_access(current_user, department_id)
-    scope_sql, scope_params = build_scope_filter(current_user, "employee_id", "department_id")
+    effective_scope = resolve_domain_effective_scope(
+        current_user,
+        self_perms=("attendance.read.self",),
+        dept_perms=("attendance.read.department",),
+        all_perms=("attendance.read.all",),
+    )
+    effective_dept = resolve_scoped_department_filter(current_user, effective_scope, department_id)
+    scope_sql, scope_params = build_effective_scope_filter(
+        current_user, effective_scope, "employee_id", "department_id"
+    )
 
     where_clauses = [scope_sql]
     params: List[Any] = [*scope_params]
 
-    if effective_dept and current_user.role in (RoleEnum.hr, RoleEnum.executive):
+    if effective_scope == "all" and effective_dept:
         where_clauses.append("department_id = ?")
         params.append(effective_dept)
     if period:
@@ -97,6 +113,9 @@ def list_attendance(
     if date_to:
         where_clauses.append("work_date <= ?")
         params.append(date_to)
+    if source and source != "all":
+        where_clauses.append("source = ?")
+        params.append(source.strip())
 
     if status_filter and status_filter != "all":
         if status_filter == "on_time":
@@ -109,7 +128,7 @@ def list_attendance(
             where_clauses.append("status = ?")
             params.append(status_filter)
 
-    if search and current_user.role != RoleEnum.employee:
+    if search and effective_scope != "self":
         like = f"%{search.strip()}%"
         where_clauses.append("(employee_id LIKE ? OR full_name LIKE ?)")
         params.extend([like, like])
@@ -149,10 +168,26 @@ def get_attendance_detail(
     ),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ):
+    effective_scope = resolve_domain_effective_scope(
+        current_user,
+        self_perms=("attendance.read.self",),
+        dept_perms=("attendance.read.department",),
+        all_perms=("attendance.read.all",),
+    )
+    if effective_scope == "none":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản hiện tại không có quyền xem dữ liệu chấm công nghiệp vụ.",
+        )
     row = conn.execute("SELECT * FROM v_attendance_daily WHERE id = ?", (record_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy bản ghi chấm công.")
-    assert_employee_access(conn, current_user, row["employee_id"])
+    assert_scoped_record_access(
+        current_user,
+        effective_scope,
+        record_employee_id=row["employee_id"],
+        record_department_id=row["department_id"],
+    )
     return dict(row)
 
 
@@ -259,12 +294,28 @@ def adjust_attendance_record(
             after_obj={**updates, "reason": payload.reason.strip()},
         )
         conn.commit()
-        return {"status": "ok", "record": dict(after_row)}
+        after_dict = dict(after_row)
     except HTTPException:
         raise
     except Exception:
         conn.rollback()
         raise
+
+    notify_attendance_updated(
+        conn,
+        record_id=record_id,
+        employee_id=str(after_dict["employee_id"]),
+        employee_name=str(after_dict.get("full_name") or after_dict["employee_id"]),
+        department_id=str(after_dict["department_id"]),
+        work_date=str(after_dict["work_date"])[:10],
+        status_val=str(after_dict["status"]),
+        check_in=after_dict.get("check_in"),
+        check_out=after_dict.get("check_out"),
+        reason=payload.reason.strip(),
+        actor_user_id=current_user.user_id,
+        actor_name=current_user.full_name,
+    )
+    return {"status": "ok", "record": after_dict}
 
 
 # =============================================================================
@@ -321,12 +372,20 @@ def list_leaves(
     ),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
-    effective_dept = assert_department_access(current_user, department_id)
-    scope_sql, scope_params = build_scope_filter(current_user, "v.employee_id", "v.department_id")
+    effective_scope = resolve_domain_effective_scope(
+        current_user,
+        self_perms=("leave.read.self",),
+        dept_perms=("leave.read.department",),
+        all_perms=("leave.read.all",),
+    )
+    effective_dept = resolve_scoped_department_filter(current_user, effective_scope, department_id)
+    scope_sql, scope_params = build_effective_scope_filter(
+        current_user, effective_scope, "v.employee_id", "v.department_id"
+    )
 
     base_clauses = [scope_sql]
     base_params: List[Any] = [*scope_params]
-    if effective_dept and current_user.role in (RoleEnum.hr, RoleEnum.executive):
+    if effective_scope == "all" and effective_dept:
         base_clauses.append("v.department_id = ?")
         base_params.append(effective_dept)
     base_where = " AND ".join(base_clauses)
@@ -372,7 +431,7 @@ def list_leaves(
     if requires_executive_approval is not None:
         where_clauses.append("v.requires_executive_approval = ?")
         params.append(1 if requires_executive_approval else 0)
-    if search and current_user.role != RoleEnum.employee:
+    if search and effective_scope != "self":
         like = f"%{search.strip()}%"
         where_clauses.append("(v.employee_id LIKE ? OR v.full_name LIKE ? OR v.reason LIKE ?)")
         params.extend([like, like, like])
@@ -440,10 +499,26 @@ def get_leave_detail(
     ),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ):
+    effective_scope = resolve_domain_effective_scope(
+        current_user,
+        self_perms=("leave.read.self",),
+        dept_perms=("leave.read.department",),
+        all_perms=("leave.read.all",),
+    )
+    if effective_scope == "none":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản hiện tại không có quyền xem đơn nghỉ phép nghiệp vụ.",
+        )
     row = conn.execute("SELECT * FROM v_leave_requests WHERE request_id = ?", (request_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy đơn nghỉ phép.")
-    assert_employee_access(conn, current_user, row["employee_id"])
+    assert_scoped_record_access(
+        current_user,
+        effective_scope,
+        record_employee_id=row["employee_id"],
+        record_department_id=row["department_id"],
+    )
 
     logs = conn.execute(
         """
@@ -545,7 +620,22 @@ def create_leave_request(
         raise
 
     created = conn.execute("SELECT * FROM v_leave_requests WHERE request_id = ?", (req_id,)).fetchone()
-    return {"status": "ok", "request": dict(created)}
+    created_dict = dict(created)
+    notify_leave_created(
+        conn,
+        request_id=int(req_id),
+        requester_employee_id=current_user.employee_id,
+        requester_user_id=current_user.user_id,
+        requester_name=current_user.full_name,
+        requester_role=current_user.role.value,
+        department_id=current_user.department_id,
+        leave_type=payload.leave_type,
+        from_date=payload.from_date,
+        to_date=payload.to_date,
+        leave_days=requested_days,
+        requires_executive_approval=bool(req_exec_flag),
+    )
+    return {"status": "ok", "request": created_dict}
 
 
 @router.post("/leaves/{request_id}/cancel")
@@ -592,12 +682,28 @@ def cancel_leave_request(
             before_obj={"status": "pending"},
             after_obj={"status": "cancelled"},
         )
+        cancelled_from = str(row["from_date"])[:10]
+        cancelled_to = str(row["to_date"])[:10]
+        cancelled_exec = bool(row["requires_executive_approval"])
         conn.commit()
     except HTTPException:
         raise
     except Exception:
         conn.rollback()
         raise
+
+    notify_leave_cancelled(
+        conn,
+        request_id=request_id,
+        requester_employee_id=current_user.employee_id,
+        requester_user_id=current_user.user_id,
+        requester_name=current_user.full_name,
+        requester_role=current_user.role.value,
+        department_id=current_user.department_id,
+        from_date=cancelled_from,
+        to_date=cancelled_to,
+        requires_executive_approval=cancelled_exec,
+    )
     return {"status": "ok", "request_id": request_id, "new_status": "cancelled"}
 
 
@@ -745,6 +851,11 @@ def review_leave_request(
             before_obj={"status": "pending"},
             after_obj={"status": payload.decision, "decision_note": note},
         )
+        reviewed_requester_id = str(row["employee_id"])
+        reviewed_requester_role = str(row["requester_role"])
+        reviewed_dept_id = str(row["department_id"])
+        reviewed_from = str(row["from_date"])[:10]
+        reviewed_to = str(row["to_date"])[:10]
         conn.commit()
     except HTTPException:
         raise
@@ -753,7 +864,23 @@ def review_leave_request(
         raise
 
     updated = conn.execute("SELECT * FROM v_leave_requests WHERE request_id = ?", (request_id,)).fetchone()
-    return {"status": "ok", "request": dict(updated)}
+    updated_dict = dict(updated)
+    notify_leave_reviewed(
+        conn,
+        request_id=request_id,
+        requester_employee_id=reviewed_requester_id,
+        requester_name=str(updated_dict.get("full_name") or reviewed_requester_id),
+        requester_role=reviewed_requester_role,
+        department_id=reviewed_dept_id,
+        decision=payload.decision,
+        reviewer_user_id=current_user.user_id,
+        reviewer_name=current_user.full_name,
+        reviewer_role=current_user.role.value,
+        from_date=reviewed_from,
+        to_date=reviewed_to,
+        decision_note=note or None,
+    )
+    return {"status": "ok", "request": updated_dict}
 
 
 # =============================================================================
