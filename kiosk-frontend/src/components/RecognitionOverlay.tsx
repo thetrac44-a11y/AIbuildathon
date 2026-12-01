@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, Clock, Database, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, Database, ShieldCheck } from 'lucide-react';
 import { KioskScanResponse } from '../types/kiosk';
 
 interface RecognitionOverlayProps {
@@ -42,6 +42,9 @@ export const RecognitionOverlay: React.FC<RecognitionOverlayProps> = ({
   const isCheckIn = outcome.action === 'check_in';
   const timeText = outcome.server_time ? outcome.server_time.slice(11, 19) : '--:--:--';
   const avatarSrc = outcome.employee.avatar_url || snapshot || null;
+  const warnings = Array.isArray(outcome.warnings) ? outcome.warnings : [];
+  const needsReview = Boolean(outcome.needs_hr_review) || outcome.review_status === 'pending_review';
+  const hasWarnings = warnings.length > 0;
 
   const accent = isCheckIn ? '#34d399' : '#38bdf8';
   const softBg = isCheckIn ? 'rgba(16, 185, 129, 0.16)' : 'rgba(56, 189, 248, 0.16)';
@@ -217,6 +220,12 @@ export const RecognitionOverlay: React.FC<RecognitionOverlayProps> = ({
               <Database size={13} />
               <span>Đã lưu vào HR Database</span>
             </span>
+            {needsReview && (
+              <span className="kiosk-db-badge warn" data-testid="overlay-pending-review-badge">
+                <AlertTriangle size={13} />
+                <span>Chờ HR/Manager xem xét</span>
+              </span>
+            )}
             {outcome.liveness?.status === 'live' && (
               <span
                 className="kiosk-db-badge"
@@ -228,12 +237,76 @@ export const RecognitionOverlay: React.FC<RecognitionOverlayProps> = ({
             )}
           </div>
 
+          {hasWarnings && (
+            <div
+              data-testid="overlay-attendance-warnings"
+              style={{
+                marginTop: 14,
+                textAlign: 'left',
+                borderRadius: 12,
+                padding: '11px 13px',
+                background: 'rgba(245, 158, 11, 0.14)',
+                border: '1px solid rgba(251, 191, 36, 0.48)',
+                color: '#fef3c7',
+                maxHeight: 165,
+                overflowY: 'auto',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 12,
+                  fontWeight: 800,
+                  color: '#fde68a',
+                  marginBottom: 6,
+                }}
+              >
+                <AlertTriangle size={14} style={{ flex: 'none' }} />
+                <span>Cảnh báo bất thường · Bản ghi vẫn đã được lưu</span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {warnings.map((w, idx) => (
+                  <div
+                    key={`${w.rule_code}-${w.anomaly_id ?? idx}`}
+                    style={{
+                      fontSize: 12,
+                      lineHeight: 1.45,
+                      color: '#fef3c7',
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 7,
+                    }}
+                  >
+                    <span
+                      style={{
+                        flex: 'none',
+                        padding: '1px 6px',
+                        borderRadius: 5,
+                        background: 'rgba(251, 191, 36, 0.24)',
+                        border: '1px solid rgba(251, 191, 36, 0.5)',
+                        color: '#fde68a',
+                        fontSize: 10.5,
+                        fontWeight: 800,
+                        fontFamily: 'monospace',
+                      }}
+                    >
+                      {w.rule_code}
+                    </span>
+                    <span>{w.message}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="kiosk-progress-bar" style={{ marginTop: 16 }} aria-hidden="true">
             <div style={{ background: accent }} />
           </div>
 
           <p style={{ marginTop: 10, marginBottom: 0, fontSize: 12, color: '#7b99ab' }}>
-            Tự động quay về màn hình chờ sau 4 giây · Chạm để đóng ngay
+            Tự động quay về màn hình chờ sau {hasWarnings ? '6' : '4'} giây · Chạm để đóng ngay
           </p>
         </div>
       </div>

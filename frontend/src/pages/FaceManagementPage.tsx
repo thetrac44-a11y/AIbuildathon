@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   Camera,
   History,
   MonitorSmartphone,
@@ -10,6 +11,7 @@ import {
   ShieldAlert,
   Trash2,
   UserCheck,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch, ApiError } from '../lib/api';
@@ -19,6 +21,7 @@ import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { Card, PageHeader } from '../components/ui';
 import { EnrollEmployeeTarget, FaceEnrollModal } from '../components/face/FaceEnrollModal';
 
 interface FaceProfileRow {
@@ -366,60 +369,78 @@ export const FaceManagementPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Header Banner */}
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-brand-blue/10 text-brand-blue flex items-center justify-center">
-            <ScanFace className="w-5 h-5" />
+      <PageHeader
+        icon={<ScanFace className="w-5 h-5" />}
+        title="Quản lý Khuôn mặt & Lịch sử Chấm công Kiosk"
+        description="HR đăng ký hồ sơ khuôn mặt InsightFace (có xác nhận đồng ý), theo dõi lịch sử quét và đồng bộ máy chấm công Kiosk độc lập."
+        actions={
+          <div className="inline-flex flex-wrap items-center rounded-control border border-brand-border bg-slate-100/80 p-0.5">
+            <button
+              type="button"
+              onClick={() => setTab('profiles')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                tab === 'profiles'
+                  ? 'bg-white text-brand-navy shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <UserCheck className="w-3.5 h-3.5" /> Hồ sơ khuôn mặt
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('logs')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                tab === 'logs'
+                  ? 'bg-white text-brand-navy shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" /> Lịch sử nhận diện
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('kiosks')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                tab === 'kiosks'
+                  ? 'bg-white text-brand-navy shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <MonitorSmartphone className="w-3.5 h-3.5" /> Trạng thái Kiosk &amp; Engine
+            </button>
           </div>
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">Quản lý Khuôn mặt &amp; Lịch sử Chấm công Kiosk</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              HR đăng ký hồ sơ khuôn mặt InsightFace (có xác nhận đồng ý), theo dõi lịch sử quét và đồng bộ máy chấm công Kiosk độc lập.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTab('profiles')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold ${
-              tab === 'profiles' ? 'bg-brand-navy text-white' : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            <UserCheck className="w-3.5 h-3.5" /> Hồ sơ khuôn mặt
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('logs')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold ${
-              tab === 'logs' ? 'bg-brand-navy text-white' : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            <History className="w-3.5 h-3.5" /> Lịch sử nhận diện
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('kiosks')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold ${
-              tab === 'kiosks' ? 'bg-brand-navy text-white' : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            <MonitorSmartphone className="w-3.5 h-3.5" /> Trạng thái Kiosk &amp; Engine
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       {/* KPIs */}
       {summary && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <KpiCard title="Tổng nhân sự" value={summary.total_employees} subtitle="Toàn công ty" tone="blue" />
-          <KpiCard title="Đã đăng ký khuôn mặt" value={summary.enrolled} subtitle="InsightFace buffalo_l (512d)" tone="green" />
-          <KpiCard title="Chưa đăng ký" value={summary.not_enrolled} subtitle="Chưa có mẫu sinh trắc học" tone="amber" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <KpiCard
+            title="Tổng nhân sự"
+            value={summary.total_employees}
+            subtitle="Toàn công ty"
+            icon={<Users className="w-4 h-4" />}
+            tone="blue"
+          />
+          <KpiCard
+            title="Đã đăng ký khuôn mặt"
+            value={summary.enrolled}
+            subtitle="InsightFace buffalo_l (512d)"
+            icon={<UserCheck className="w-4 h-4" />}
+            tone="green"
+          />
+          <KpiCard
+            title="Chưa đăng ký"
+            value={summary.not_enrolled}
+            subtitle="Chưa có mẫu sinh trắc học"
+            icon={<ScanFace className="w-4 h-4" />}
+            tone="amber"
+          />
           <KpiCard
             title="Cần ĐK lại / Vô hiệu hóa"
             value={`${summary.needs_re_enrollment} / ${summary.disabled}`}
             subtitle="Model cũ hoặc đã thu hồi"
+            icon={<AlertTriangle className="w-4 h-4" />}
             tone="red"
           />
         </div>
@@ -427,9 +448,9 @@ export const FaceManagementPage: React.FC = () => {
 
       {/* Honest Liveness & Engine Warning */}
       {engineStatus && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+        <div className="rounded-card border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <ShieldAlert className="w-4 h-4 text-brand-amber shrink-0" />
             <span>
               <strong>InsightFace Engine ({engineStatus.engine.model_name}):</strong>{' '}
               {engineStatus.engine.ready
@@ -441,7 +462,7 @@ export const FaceManagementPage: React.FC = () => {
           <button
             type="button"
             onClick={() => void (tab === 'logs' ? loadLogs() : loadProfiles())}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-control bg-white border border-amber-200 text-amber-900 font-semibold hover:bg-amber-50 transition-colors"
           >
             <RefreshCw className="w-3 h-3" /> Làm mới
           </button>
@@ -451,19 +472,19 @@ export const FaceManagementPage: React.FC = () => {
       {/* TAB A: FACE PROFILES */}
       {tab === 'profiles' && (
         <div className="space-y-4">
-          <div className="rounded-card border border-brand-border bg-white p-4 shadow-sm flex flex-wrap items-center gap-3 text-xs">
+          <Card padding="sm" className="flex flex-wrap items-center gap-3 text-xs">
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Tìm mã NV, họ tên hoặc phòng ban..."
-              className="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-brand-border"
+              className="flex-1 min-w-[220px] h-9 px-3 rounded-control border border-brand-border bg-white focus:outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/15"
             />
             <select
               aria-label="Lọc trạng thái đăng ký khuôn mặt"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-3 py-2 rounded-lg border border-brand-border bg-white"
+              className="h-9 px-3 rounded-control border border-brand-border bg-white text-slate-700 focus:outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/15"
             >
               <option value="all">Tất cả trạng thái</option>
               <option value="enrolled">Đã đăng ký</option>
@@ -471,7 +492,7 @@ export const FaceManagementPage: React.FC = () => {
               <option value="needs_re_enrollment">Cần đăng ký lại</option>
               <option value="disabled">Đã vô hiệu hóa</option>
             </select>
-          </div>
+          </Card>
 
           {error && <ErrorState message={error} onRetry={() => void loadProfiles()} />}
           {loadingProfiles ? (
@@ -481,6 +502,7 @@ export const FaceManagementPage: React.FC = () => {
               columns={profileColumns}
               data={profilesResp?.items ?? []}
               rowKey={(r) => r.employee_id}
+              clientPageSize={20}
               emptyTitle="Không tìm thấy hồ sơ nhân viên phù hợp"
             />
           )}
@@ -490,7 +512,7 @@ export const FaceManagementPage: React.FC = () => {
       {/* TAB B: FACE SCAN HISTORY */}
       {tab === 'logs' && (
         <div className="space-y-4">
-          <div className="rounded-card border border-brand-border bg-white p-4 shadow-sm flex flex-wrap items-center gap-3 text-xs">
+          <Card padding="sm" className="flex flex-wrap items-center gap-3 text-xs">
             <input
               type="text"
               value={logSearch}
@@ -499,7 +521,7 @@ export const FaceManagementPage: React.FC = () => {
                 setLogPage(1);
               }}
               placeholder="Tìm theo mã NV, tên nhân viên, mã thiết bị..."
-              className="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-brand-border"
+              className="flex-1 min-w-[220px] h-9 px-3 rounded-control border border-brand-border bg-white focus:outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/15"
             />
             <select
               aria-label="Lọc kết quả quét"
@@ -508,7 +530,7 @@ export const FaceManagementPage: React.FC = () => {
                 setLogResultFilter(e.target.value);
                 setLogPage(1);
               }}
-              className="px-3 py-2 rounded-lg border border-brand-border bg-white"
+              className="h-9 px-3 rounded-control border border-brand-border bg-white text-slate-700 focus:outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/15"
             >
               <option value="all">Tất cả kết quả</option>
               <option value="success">Thành công</option>
@@ -518,7 +540,7 @@ export const FaceManagementPage: React.FC = () => {
               <option value="ambiguous">Nhận diện mơ hồ</option>
               <option value="input_rejected">Ảnh không đạt</option>
             </select>
-          </div>
+          </Card>
 
           {loadingLogs ? (
             <LoadingSkeleton rows={5} />

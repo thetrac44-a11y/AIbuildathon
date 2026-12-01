@@ -1,5 +1,5 @@
 import React from 'react';
-import { Search } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 
 export interface FilterOption {
   value: string;
@@ -28,27 +28,41 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   actions,
 }) => {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-brand-border bg-white p-3.5">
-      <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[240px]">
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-brand-border bg-white p-3.5 shadow-card">
+      <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
         {onSearchChange && (
-          <div className="relative flex-1 max-w-xs">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="relative flex-1 min-w-[220px] max-w-sm">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchValue}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={searchPlaceholder}
-              className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-brand-border bg-brand-bg/60 focus:outline-none focus:border-brand-blue"
+              className="w-full h-9 pl-9 pr-8 text-xs rounded-control border border-brand-border bg-slate-50/70 text-slate-900 placeholder:text-slate-400 transition-colors hover:border-slate-300 focus:bg-white focus:outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/15"
             />
+            {searchValue && (
+              <button
+                type="button"
+                aria-label="Xóa từ khóa"
+                onClick={() => onSearchChange('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         )}
         {selectOptions && onSelectChange && (
-          <div className="flex items-center gap-2">
-            {selectLabel && <span className="text-xs font-medium text-slate-600">{selectLabel}:</span>}
+          <div className="flex items-center gap-2 shrink-0">
+            {selectLabel && (
+              <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+                {selectLabel}:
+              </span>
+            )}
             <select
               value={selectValue}
               onChange={(e) => onSelectChange(e.target.value)}
-              className="px-3 py-2 text-xs rounded-lg border border-brand-border bg-brand-bg/60 text-slate-700 focus:outline-none focus:border-brand-blue"
+              className="h-9 px-3 text-xs rounded-control border border-brand-border bg-slate-50/70 text-slate-800 font-medium transition-colors hover:border-slate-300 focus:bg-white focus:outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/15"
             >
               {selectOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -59,7 +73,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
           </div>
         )}
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 };

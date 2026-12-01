@@ -33,7 +33,9 @@ ALLOWED_VIEW_COLUMNS: Dict[str, set[str]] = {
     "v_leave_requests": {
         "request_id", "employee_id", "full_name", "department_id", "department_name",
         "leave_type", "from_date", "to_date", "period", "leave_days", "reason", "status",
-        "requires_executive_approval", "reviewed_by", "reviewed_at", "decision_note", "created_at",
+        "requires_executive_approval", "reviewed_by", "reviewer_name", "reviewed_at",
+        "decision_note", "created_at", "leave_unit", "start_time", "end_time",
+        "leave_hours", "updated_at",
     },
     "v_anomalies": {
         "anomaly_id", "employee_id", "full_name", "department_id", "department_name",

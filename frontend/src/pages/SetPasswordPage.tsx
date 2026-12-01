@@ -174,8 +174,8 @@ export const SetPasswordPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-2xl border border-brand-border bg-white p-6 sm:p-7 shadow-sm">
+    <div className="min-h-screen bg-brand-bg flex items-center justify-center p-4">
+      <div className="w-full max-w-md rounded-card border border-brand-border bg-white p-6 sm:p-7 shadow-card">
         <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-brand-blue mb-1.5">
           <ShieldCheck className="w-3.5 h-3.5" />
           HR Attendance Copilot • Thiết lập bảo mật

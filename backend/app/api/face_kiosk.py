@@ -150,15 +150,19 @@ def kiosk_recent_endpoint(
 @router.post("/kiosk/scan")
 def kiosk_scan_endpoint(
     payload: KioskScanRequest,
+    request: Request,
     device: AuthenticatedKioskDevice = Depends(get_current_kiosk_device),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
     """Receive webcam frame(s) from an authenticated Kiosk, verify Liveness, and perform auto check-in/check-out."""
+    header_req_id = (request.headers.get("x-idempotency-key") or "").strip() or None
+    effective_request_id = (payload.request_id or "").strip() or header_req_id
     return process_kiosk_scan(
         conn=conn,
         device=device,
         image_data=payload.image,
         liveness_frames=payload.liveness_frames,
+        request_id=effective_request_id,
     )
 
 

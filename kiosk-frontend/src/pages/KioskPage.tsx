@@ -3,7 +3,6 @@ import { AttendanceStatusPanel } from '../components/AttendanceStatusPanel';
 import { KioskDrawer, KioskDrawerMode } from '../components/KioskDrawer';
 import { KioskFooter } from '../components/KioskFooter';
 import { KioskHeader } from '../components/KioskHeader';
-import { RecognitionOverlay } from '../components/RecognitionOverlay';
 import { WebcamStage } from '../components/WebcamStage';
 import { useFaceScan } from '../hooks/useFaceScan';
 import { useWebcam } from '../hooks/useWebcam';
@@ -127,7 +126,6 @@ export const KioskPage: React.FC<KioskPageProps> = ({
     lastPreview,
     lastOutcome,
     lastSnapshot,
-    showSuccessOverlay,
     isScanning,
     livenessProgress,
     triggerManualScan,
@@ -244,11 +242,12 @@ export const KioskPage: React.FC<KioskPageProps> = ({
           onToggleAutoScan={() => setAutoScan((v) => !v)}
           onTriggerManualScan={() => void triggerManualScan()}
           onRetryConnection={() => void checkBackendNow()}
+          onDismissResult={dismissOverlay}
         />
       </main>
 
       {/* 3. Ultra-Slim Bottom Status Bar (32px) */}
-      <KioskFooter device={device} backendOnline={backendOnline} appVersion="v2.1.0" />
+      <KioskFooter device={device} backendOnline={backendOnline} appVersion="v2.2.0" />
 
       {/* Slide-Over Drawer for Today Attendance Summary & Device Settings */}
       <KioskDrawer
@@ -264,14 +263,6 @@ export const KioskPage: React.FC<KioskPageProps> = ({
         onChangeFps={setPreviewFps}
         onRefreshRecent={() => void loadRecent()}
         onClose={() => setDrawerMode(null)}
-      />
-
-      {/* High-Contrast Confirmed Check-In (Emerald) / Check-Out (Blue) Overlay */}
-      <RecognitionOverlay
-        visible={showSuccessOverlay}
-        outcome={lastOutcome}
-        snapshot={lastSnapshot}
-        onDismiss={dismissOverlay}
       />
     </div>
   );

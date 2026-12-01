@@ -98,6 +98,14 @@ class Settings(BaseModel):
     kiosk_employee_cooldown_seconds: int = int(os.getenv("KIOSK_EMPLOYEE_COOLDOWN_SECONDS", "60"))
     kiosk_scan_interval_ms: int = int(os.getenv("KIOSK_SCAN_INTERVAL_MS", "1800"))
 
+    # Attendance Evidence & Review (Phase 1) — private Storage bucket, short-lived signed URLs & retention
+    evidence_capture_policy: str = os.getenv("EVIDENCE_CAPTURE_POLICY", "special_cases").strip().lower()
+    evidence_storage_bucket: str = os.getenv("EVIDENCE_STORAGE_BUCKET", "attendance-evidence").strip()
+    evidence_retention_days: int = int(os.getenv("EVIDENCE_RETENTION_DAYS", "90"))
+    evidence_signed_url_ttl_seconds: int = int(os.getenv("EVIDENCE_SIGNED_URL_TTL_SECONDS", "120"))
+    evidence_max_file_bytes: int = int(os.getenv("EVIDENCE_MAX_FILE_BYTES", str(1024 * 1024)))
+    evidence_local_store_dir: str = os.getenv("EVIDENCE_LOCAL_STORE_DIR", "").strip()
+
     # Supabase Auth & Hybrid Migration settings (secret/service_role key stays strictly backend-only)
     supabase_url: str = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
     supabase_anon_key: str = (

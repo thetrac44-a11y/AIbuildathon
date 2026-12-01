@@ -23,6 +23,8 @@ import { StatusBadge } from '../components/ui/StatusBadge';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+import { PageHeader } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
 import { UserRole } from '../types/navigation';
 import {
   ALL_POSITION_SUGGESTIONS,
@@ -386,22 +388,30 @@ export const EmployeesPage: React.FC = () => {
 
   const columns: ColumnDef<EmployeeRow>[] = [
     {
-      key: 'employee_id',
-      header: 'Mã NV',
-      render: (r) => <span className="font-mono font-semibold text-brand-navy">{r.employee_id}</span>,
-    },
-    {
-      key: 'full_name',
-      header: 'Họ và tên',
+      key: 'employee',
+      header: 'Nhân viên',
       render: (r) => (
-        <div>
-          <p className="font-semibold text-slate-900">{r.full_name}</p>
-          <p className="text-[11px] text-slate-500">{r.email || '—'}</p>
+        <div className="min-w-[180px]">
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[11px] font-semibold text-brand-navy bg-slate-100 px-1.5 py-0.5 rounded">
+              {r.employee_id}
+            </span>
+            <p className="font-semibold text-slate-900 truncate">{r.full_name}</p>
+          </div>
+          <p className="text-[11px] text-slate-500 mt-0.5 truncate">{r.email || 'Chưa có email'}</p>
         </div>
       ),
     },
-    { key: 'department_name', header: 'Phòng ban' },
-    { key: 'position', header: 'Chức danh công việc' },
+    {
+      key: 'department_position',
+      header: 'Chức danh công việc',
+      render: (r) => (
+        <div>
+          <p className="font-medium text-slate-900">{r.position}</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">{r.department_name}</p>
+        </div>
+      ),
+    },
     {
       key: 'role',
       header: 'Nhóm quyền truy cập',
@@ -424,10 +434,10 @@ export const EmployeesPage: React.FC = () => {
     },
     {
       key: 'remaining_annual_leave',
-      header: 'Phép còn / Định mức',
+      header: 'Phép năm',
       render: (r) => (
-        <span>
-          <strong className="text-brand-teal">{r.remaining_annual_leave}</strong> / {r.annual_leave_balance} ngày
+        <span className="tabular-nums">
+          <strong className="text-brand-blue">{r.remaining_annual_leave}</strong> / {r.annual_leave_balance} ngày
         </span>
       ),
     },
@@ -494,41 +504,37 @@ export const EmployeesPage: React.FC = () => {
   return (
     <div className="space-y-5">
       {/* Header banner */}
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-600/10 text-brand-blue flex items-center justify-center">
-            <Users className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-lg font-bold text-slate-900">Quản lý hồ sơ nhân viên</h2>
-              {!canEdit && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                  <Eye className="w-3 h-3" /> Chế độ chỉ xem (Phòng ban của bạn)
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {canEdit
-                ? 'HR có quyền thêm mới, chỉnh sửa thông tin và ngừng hoạt động nhân sự (bảo toàn lịch sử chấm công, không xóa cứng).'
-                : 'Trưởng phòng có quyền tra cứu thông tin và quỹ phép năm của các thành viên trong phòng ban phụ trách.'}
-            </p>
-          </div>
-        </div>
-
-        <PermissionGuard permission="employee.manage">
-          {canEdit && (
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-blue text-white text-xs font-semibold hover:bg-blue-700"
-            >
-              <Plus className="w-4 h-4" />
-              Thêm nhân viên
-            </button>
-          )}
-        </PermissionGuard>
-      </div>
+      <PageHeader
+        title="Quản lý hồ sơ nhân viên"
+        subtitle={
+          canEdit
+            ? 'HR có quyền thêm mới, chỉnh sửa thông tin và ngừng hoạt động nhân sự (bảo toàn lịch sử chấm công, không xóa cứng).'
+            : 'Trưởng phòng có quyền tra cứu thông tin và quỹ phép năm của các thành viên trong phòng ban phụ trách.'
+        }
+        badge={
+          !canEdit ? (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 border border-brand-border">
+              <Eye className="w-3 h-3" /> Chế độ chỉ xem (Phòng ban của bạn)
+            </span>
+          ) : (
+            <StatusBadge label={`${items.length} nhân sự`} variant="info" showDot={false} />
+          )
+        }
+        actions={
+          <PermissionGuard permission="employee.manage">
+            {canEdit && (
+              <Button
+                variant="primary"
+                size="md"
+                onClick={openCreateModal}
+                leftIcon={<Plus className="w-4 h-4" />}
+              >
+                Thêm nhân viên
+              </Button>
+            )}
+          </PermissionGuard>
+        }
+      />
 
       {/* Filters */}
       <FilterBar
@@ -549,7 +555,7 @@ export const EmployeesPage: React.FC = () => {
               aria-label="Lọc theo phòng ban"
               value={deptFilter}
               onChange={(e) => setDeptFilter(e.target.value)}
-              className="px-3 py-2 text-xs rounded-lg border border-brand-border bg-brand-bg/60 text-slate-700"
+              className="h-9 px-3 text-xs rounded-control border border-brand-border bg-slate-50/70 text-slate-700 font-medium hover:border-slate-300 focus:bg-white focus:outline-none focus:border-brand-blue"
             >
               <option value="">Tất cả phòng ban</option>
               {departments.map((d) => (
@@ -570,6 +576,7 @@ export const EmployeesPage: React.FC = () => {
           data={items}
           rowKey={(r) => r.employee_id}
           emptyTitle="Không tìm thấy nhân viên phù hợp"
+          clientPageSize={20}
         />
       )}
 

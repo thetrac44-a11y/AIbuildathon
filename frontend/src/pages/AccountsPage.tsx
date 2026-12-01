@@ -25,6 +25,7 @@ import { StatusBadge } from '../components/ui/StatusBadge';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+import { Alert, Button, PageHeader } from '../components/ui';
 import { UserRole } from '../types/navigation';
 
 interface LatestInvitation {
@@ -674,74 +675,62 @@ export const AccountsPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Header & Section Switcher */}
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-brand-navy/10 text-brand-navy flex items-center justify-center">
-            <UserCog className="w-5 h-5" />
+      <PageHeader
+        icon={<UserCog className="w-5 h-5" />}
+        title="Quản lý tài khoản & Supabase Auth RBAC"
+        description="Cấp tài khoản nhân viên, gửi/thu hồi lời mời kích hoạt Supabase Auth, phân quyền vai trò và tra cứu nhật ký audit."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-control border border-brand-border bg-slate-100/80 p-0.5">
+              <button
+                type="button"
+                onClick={() => setSection('accounts')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                  section === 'accounts'
+                    ? 'bg-white text-brand-navy shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Tài khoản ({accounts.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSection('audit')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                  section === 'audit'
+                    ? 'bg-white text-brand-navy shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                Nhật ký hoạt động
+              </button>
+            </div>
+            {canManageAllRoles && (
+              <Link
+                to="/admin/accounts/migration"
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-control border border-blue-200 bg-blue-50/70 text-brand-blue text-xs font-semibold hover:bg-blue-100/80 transition-colors"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                Di chuyển Supabase Auth
+              </Link>
+            )}
+            {section === 'accounts' && (
+              <Button variant="primary" size="md" leftIcon={<Plus className="w-4 h-4" />} onClick={openCreateModal}>
+                Tạo tài khoản
+              </Button>
+            )}
           </div>
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">Quản lý tài khoản & Supabase Auth RBAC</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Cấp tài khoản nhân viên, gửi/thu hồi lời mời kích hoạt Supabase Auth, phân quyền vai trò và tra cứu nhật ký audit.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setSection('accounts')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
-              section === 'accounts' ? 'bg-brand-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            Tài khoản ({accounts.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSection('audit')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
-              section === 'audit' ? 'bg-brand-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5" />
-            Nhật ký hoạt động
-          </button>
-          {canManageAllRoles && (
-            <Link
-              to="/admin/accounts/migration"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-brand-blue bg-blue-50 text-brand-blue text-xs font-semibold hover:bg-blue-100"
-            >
-              <ArrowRightLeft className="w-3.5 h-3.5" />
-              Di chuyển Supabase Auth
-            </Link>
-          )}
-          {section === 'accounts' && (
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-blue text-white text-xs font-semibold hover:bg-blue-700"
-            >
-              <Plus className="w-4 h-4" />
-              Tạo tài khoản
-            </button>
-          )}
-        </div>
-      </div>
+        }
+      />
 
       {/* Security & Migration Mode Banner */}
-      <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
-        <div className="flex items-center gap-2.5">
-          <ShieldAlert className="w-4 h-4 text-brand-amber shrink-0" />
-          <span>
-            Chế độ xác thực: <strong>{authMigrationMode}</strong> •{' '}
-            {smtpConfigured
-              ? 'Custom SMTP đã cấu hình.'
-              : 'Chưa đánh dấu Custom SMTP (Supabase built-in email có giới hạn tốc độ gửi).'}
-          </span>
-        </div>
-      </div>
+      <Alert variant="warning" icon={<ShieldAlert className="w-4 h-4" />}>
+        Chế độ xác thực: <strong>{authMigrationMode}</strong> •{' '}
+        {smtpConfigured
+          ? 'Custom SMTP đã cấu hình.'
+          : 'Chưa đánh dấu Custom SMTP (Supabase built-in email có giới hạn tốc độ gửi).'}
+      </Alert>
 
       {section === 'accounts' ? (
         <>
@@ -769,7 +758,7 @@ export const AccountsPage: React.FC = () => {
                 aria-label="Lọc theo trạng thái Auth"
                 value={authStatusFilter}
                 onChange={(e) => setAuthStatusFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-lg border border-brand-border bg-brand-bg/60 text-slate-700"
+                className="h-9 px-3 text-xs rounded-control border border-brand-border bg-white text-slate-700 focus:outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/15"
               >
                 <option value="all">Tất cả trạng thái Auth</option>
                 <option value="active">Đã kích hoạt (Supabase)</option>
@@ -789,6 +778,7 @@ export const AccountsPage: React.FC = () => {
               columns={accountColumns}
               data={accounts}
               rowKey={(r) => r.user_id}
+              clientPageSize={20}
               emptyTitle="Không tìm thấy tài khoản phù hợp"
             />
           )}
@@ -802,6 +792,7 @@ export const AccountsPage: React.FC = () => {
               columns={auditColumns}
               data={auditLogs}
               rowKey={(r) => String(r.id)}
+              clientPageSize={20}
               emptyTitle="Chưa có nhật ký hoạt động nào"
             />
           )}

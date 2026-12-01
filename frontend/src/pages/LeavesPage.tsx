@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, X, Check, Ban } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, X, Check, Ban, Clock, CalendarDays, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../config/navigation';
 import { apiFetch, ApiError } from '../lib/api';
@@ -10,6 +10,15 @@ import { StatusBadge, BadgeVariant } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { PageHeader } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
+import {
+  computeHourlyLeavePreview,
+  DEFAULT_SHIFT_POLICY,
+  formatLeaveNumber,
+  getTodayDateInVietnam,
+  ShiftPolicyConfig,
+} from '../utils/hourlyLeave';
 
 interface LeaveRow {
   request_id: number;
@@ -17,8 +26,12 @@ interface LeaveRow {
   full_name: string;
   department_name: string;
   leave_type: string;
+  leave_unit?: 'full_day' | 'hourly';
   from_date: string;
   to_date: string;
+  start_time?: string | null;
+  end_time?: string | null;
+  leave_hours?: number | null;
   leave_days: number;
   reason: string;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled';
@@ -39,8 +52,17 @@ interface LeavesResponse {
     used_annual_leave: number;
     remaining_annual_leave: number;
   };
+  shift_policy?: ShiftPolicyConfig;
   items: LeaveRow[];
 }
+
+const HOURLY_PRESETS: Array<{ label: string; start: string; end: string }> = [
+  { label: '09:00–11:00', start: '09:00', end: '11:00' },
+  { label: '14:00–16:00', start: '14:00', end: '16:00' },
+  { label: '15:00–17:30', start: '15:00', end: '17:30' },
+  { label: 'Sáng (08:30–12:00)', start: '08:30', end: '12:00' },
+  { label: 'Chiều (13:00–17:30)', start: '13:00', end: '17:30' },
+];
 
 interface LeaveTimelineItem {
   id: number;
@@ -85,13 +107,23 @@ export const LeavesPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Create form modal
+  // Create form modal (supports both full_day & hourly leave)
+  const defaultToday = useMemo(() => getTodayDateInVietnam(), []);
   const [createOpen, setCreateOpen] = useState(false);
+  const [leaveUnit, setLeaveUnit] = useState<'full_day' | 'hourly'>('full_day');
   const [leaveType, setLeaveType] = useState('annual');
-  const [fromDate, setFromDate] = useState('2026-12-01');
-  const [toDate, setToDate] = useState('2026-12-02');
+  const [fromDate, setFromDate] = useState(defaultToday);
+  const [toDate, setToDate] = useState(defaultToday);
+  const [startTime, setStartTime] = useState('09:00');
+  const [endTime, setEndTime] = useState('11:00');
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const activeShiftPolicy = data?.shift_policy ?? DEFAULT_SHIFT_POLICY;
+  const hourlyPreview = useMemo(
+    () => computeHourlyLeavePreview(startTime, endTime, activeShiftPolicy),
+    [startTime, endTime, activeShiftPolicy]
+  );
 
   // Review / detail modal + approval timeline (BUG-10)
   const [selected, setSelected] = useState<LeaveRow | null>(null);
@@ -145,13 +177,40 @@ export const LeavesPage: React.FC = () => {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (leaveUnit === 'hourly' && !hourlyPreview.valid) {
+      showToast(hourlyPreview.error || 'Khoảng thời gian nghỉ theo giờ không hợp lệ.', 'error');
+      return;
+    }
     setSubmitting(true);
     try {
+      const payload =
+        leaveUnit === 'hourly'
+          ? {
+              leave_type: leaveType,
+              leave_unit: 'hourly',
+              from_date: fromDate,
+              to_date: fromDate,
+              start_time: startTime,
+              end_time: endTime,
+              reason,
+            }
+          : {
+              leave_type: leaveType,
+              leave_unit: 'full_day',
+              from_date: fromDate,
+              to_date: toDate,
+              reason,
+            };
       await apiFetch('/leaves', {
         method: 'POST',
-        body: JSON.stringify({ leave_type: leaveType, from_date: fromDate, to_date: toDate, reason }),
+        body: JSON.stringify(payload),
       });
-      showToast('Đã gửi đơn nghỉ phép thành công (Trạng thái: Chờ duyệt).', 'success');
+      showToast(
+        leaveUnit === 'hourly'
+          ? `Đã gửi đơn xin nghỉ theo giờ (${formatLeaveNumber(hourlyPreview.hours)} giờ) thành công — Chờ duyệt.`
+          : 'Đã gửi đơn nghỉ phép thành công (Trạng thái: Chờ duyệt).',
+        'success'
+      );
       setCreateOpen(false);
       setReason('');
       loadLeaves();
@@ -207,9 +266,44 @@ export const LeavesPage: React.FC = () => {
     { key: 'request_id', header: 'Mã đơn', render: (r) => `#${r.request_id}` },
     { key: 'full_name', header: 'Nhân viên', render: (r) => `${r.employee_id} · ${r.full_name}` },
     { key: 'department_name', header: 'Phòng ban' },
-    { key: 'leave_type', header: 'Loại nghỉ', render: (r) => LEAVE_TYPE_VN[r.leave_type] ?? r.leave_type },
-    { key: 'date_range', header: 'Thời gian', render: (r) => `${r.from_date} → ${r.to_date}` },
-    { key: 'leave_days', header: 'Số ngày', render: (r) => `${r.leave_days} ngày` },
+    {
+      key: 'leave_type',
+      header: 'Loại nghỉ',
+      render: (r) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span>{LEAVE_TYPE_VN[r.leave_type] ?? r.leave_type}</span>
+          {r.leave_unit === 'hourly' && <StatusBadge label="Theo giờ" variant="info" />}
+        </div>
+      ),
+    },
+    {
+      key: 'date_range',
+      header: 'Thời gian',
+      render: (r) =>
+        r.leave_unit === 'hourly' && r.start_time && r.end_time ? (
+          <span className="inline-flex items-center gap-1 font-medium text-slate-800">
+            <Clock className="w-3.5 h-3.5 text-brand-blue shrink-0" />
+            {r.from_date} · {r.start_time}–{r.end_time}
+          </span>
+        ) : (
+          `${r.from_date} → ${r.to_date}`
+        ),
+    },
+    {
+      key: 'leave_days',
+      header: 'Thời lượng',
+      render: (r) =>
+        r.leave_unit === 'hourly' && r.leave_hours != null ? (
+          <div>
+            <span className="font-semibold text-slate-800">{formatLeaveNumber(r.leave_hours)} giờ</span>
+            <span className="block text-[11px] text-slate-500">
+              ({formatLeaveNumber(r.leave_days)} ngày phép)
+            </span>
+          </div>
+        ) : (
+          `${formatLeaveNumber(r.leave_days)} ngày`
+        ),
+    },
     {
       key: 'status',
       header: 'Trạng thái',
@@ -256,6 +350,23 @@ export const LeavesPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      <PageHeader
+        title="Quản lý Đơn nghỉ phép"
+        subtitle="Hỗ trợ xin nghỉ nguyên ngày và xin nghỉ theo giờ (bước tối thiểu 30 phút, tự động trừ giờ nghỉ trưa 12:00–13:00). Chỉ trừ phép năm khi đơn được phê duyệt."
+        actions={
+          canCreateLeave ? (
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => setCreateOpen(true)}
+              leftIcon={<Plus className="w-4 h-4" />}
+            >
+              Tạo đơn nghỉ phép
+            </Button>
+          ) : undefined
+        }
+      />
+
       {data && (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <KpiCard
@@ -268,6 +379,7 @@ export const LeavesPage: React.FC = () => {
             }
             tooltip="Tổng đơn nghỉ phép đang chờ phê duyệt trong phạm vi quyền hạn; nhấp để lọc nhanh"
             tone="amber"
+            icon={<Clock className="w-4 h-4" />}
             onClick={() => {
               setFilterAllPeriods(true);
               setStatusFilter('pending');
@@ -278,18 +390,21 @@ export const LeavesPage: React.FC = () => {
             value={`${data.kpis.approved} đơn`}
             subtitle={filterAllPeriods ? 'Tất cả kỳ' : `Trong kỳ ${selectedPeriod}`}
             tone="green"
+            icon={<CheckCircle2 className="w-4 h-4" />}
           />
           <KpiCard
             title="Đơn từ chối"
             value={`${data.kpis.rejected} đơn`}
             subtitle={filterAllPeriods ? 'Tất cả kỳ' : `Trong kỳ ${selectedPeriod}`}
             tone="red"
+            icon={<Ban className="w-4 h-4" />}
           />
           <KpiCard
             title="Phép năm còn lại của tôi"
-            value={`${data.my_balance.remaining_annual_leave} ngày`}
-            subtitle={`Đã duyệt: ${data.my_balance.used_annual_leave}/${data.my_balance.annual_leave_balance} ngày`}
+            value={`${formatLeaveNumber(data.my_balance.remaining_annual_leave)} ngày`}
+            subtitle={`Đã duyệt: ${formatLeaveNumber(data.my_balance.used_annual_leave)}/${formatLeaveNumber(data.my_balance.annual_leave_balance)} ngày`}
             tone="blue"
+            icon={<CalendarDays className="w-4 h-4" />}
           />
         </div>
       )}
@@ -309,9 +424,9 @@ export const LeavesPage: React.FC = () => {
           { value: 'cancelled', label: 'Đã hủy' },
         ]}
         actions={
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             {isExecutiveApprover && (
-              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-brand-navy cursor-pointer px-2">
+              <label className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-control border border-brand-border bg-white text-xs font-medium text-brand-navy cursor-pointer">
                 <input
                   type="checkbox"
                   checked={onlyExecutiveApproval}
@@ -320,7 +435,7 @@ export const LeavesPage: React.FC = () => {
                 Chỉ đơn cần BGĐ duyệt
               </label>
             )}
-            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer px-2">
+            <label className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-control border border-brand-border bg-white text-xs font-medium text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
                 checked={filterAllPeriods}
@@ -328,15 +443,6 @@ export const LeavesPage: React.FC = () => {
               />
               Tất cả kỳ
             </label>
-            {canCreateLeave && (
-              <button
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-blue text-white text-xs font-semibold hover:bg-blue-700"
-              >
-                <Plus className="w-4 h-4" /> Tạo đơn nghỉ phép
-              </button>
-            )}
           </div>
         }
       />
@@ -345,7 +451,12 @@ export const LeavesPage: React.FC = () => {
       {loading ? (
         <LoadingSkeleton rows={5} />
       ) : (
-        <DataTable columns={columns} data={data?.items ?? []} rowKey={(r) => String(r.request_id)} />
+        <DataTable
+          columns={columns}
+          data={data?.items ?? []}
+          rowKey={(r) => String(r.request_id)}
+          clientPageSize={20}
+        />
       )}
 
       {/* Create Leave Modal */}
@@ -363,6 +474,37 @@ export const LeavesPage: React.FC = () => {
             </div>
 
             <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Hình thức nghỉ</label>
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-slate-100 border border-brand-border">
+                <button
+                  type="button"
+                  onClick={() => setLeaveUnit('full_day')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                    leaveUnit === 'full_day'
+                      ? 'bg-white text-brand-navy shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Nghỉ nguyên ngày
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLeaveUnit('hourly');
+                    setToDate(fromDate);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                    leaveUnit === 'hourly'
+                      ? 'bg-white text-brand-blue shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" /> Nghỉ theo giờ
+                </button>
+              </div>
+            </div>
+
+            <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Loại nghỉ</label>
               <select
                 value={leaveType}
@@ -376,28 +518,121 @@ export const LeavesPage: React.FC = () => {
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Từ ngày</label>
-                <input
-                  type="date"
-                  required
-                  value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-brand-border"
-                />
+            {leaveUnit === 'full_day' ? (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Từ ngày</label>
+                  <input
+                    type="date"
+                    required
+                    value={fromDate}
+                    onChange={(e) => setFromDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-brand-border"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Đến ngày</label>
+                  <input
+                    type="date"
+                    required
+                    value={toDate}
+                    onChange={(e) => setToDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-brand-border"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Đến ngày</label>
-                <input
-                  type="date"
-                  required
-                  value={toDate}
-                  onChange={(e) => setToDate(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-brand-border"
-                />
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Ngày nghỉ</label>
+                  <input
+                    type="date"
+                    required
+                    value={fromDate}
+                    onChange={(e) => {
+                      setFromDate(e.target.value);
+                      setToDate(e.target.value);
+                    }}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-brand-border"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="hourly-start-time" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Từ giờ
+                    </label>
+                    <input
+                      id="hourly-start-time"
+                      type="time"
+                      required
+                      step={1800}
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-brand-border"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="hourly-end-time" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Đến giờ
+                    </label>
+                    <input
+                      id="hourly-end-time"
+                      type="time"
+                      required
+                      step={1800}
+                      value={endTime}
+                      onChange={(e) => setEndTime(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-brand-border"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {HOURLY_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setStartTime(preset.start);
+                        setEndTime(preset.end);
+                      }}
+                      className="px-2 py-1 rounded-md border border-brand-border bg-slate-50 text-[11px] font-medium text-slate-700 hover:bg-blue-50 hover:border-blue-300 hover:text-brand-blue"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                {hourlyPreview.valid ? (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2.5 text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-700 font-medium">Tổng thời gian nghỉ</span>
+                      <span className="font-bold text-brand-navy">
+                        {formatLeaveNumber(hourlyPreview.hours)} giờ ({formatLeaveNumber(hourlyPreview.days)} ngày phép)
+                      </span>
+                    </div>
+                    {hourlyPreview.lunchDeductedMinutes > 0 && (
+                      <p className="text-[11px] text-blue-800">
+                        Đã tự động trừ {formatLeaveNumber(hourlyPreview.lunchDeductedMinutes / 60)} giờ nghỉ trưa (
+                        {activeShiftPolicy.lunch_start}–{activeShiftPolicy.lunch_end}).
+                      </p>
+                    )}
+                    <p className="text-[11px] text-slate-500">
+                      Ca làm việc chuẩn: {activeShiftPolicy.work_start}–{activeShiftPolicy.work_end} · Bước tối thiểu 30
+                      phút. Chỉ trừ phép khi được duyệt.
+                    </p>
+                  </div>
+                ) : (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 font-medium"
+                  >
+                    {hourlyPreview.error}
+                  </div>
+                )}
               </div>
-            </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Lý do nghỉ</label>
@@ -422,7 +657,7 @@ export const LeavesPage: React.FC = () => {
               </button>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || (leaveUnit === 'hourly' && !hourlyPreview.valid)}
                 className="px-4 py-2 rounded-lg bg-brand-blue text-white text-xs font-semibold disabled:opacity-50"
               >
                 {submitting ? 'Đang gửi...' : 'Gửi đơn'}
@@ -453,16 +688,32 @@ export const LeavesPage: React.FC = () => {
             <dl className="grid grid-cols-2 gap-3 text-xs">
               <div>
                 <dt className="text-slate-500">Loại nghỉ</dt>
-                <dd className="font-semibold">{LEAVE_TYPE_VN[selected.leave_type]}</dd>
+                <dd className="font-semibold flex items-center gap-1.5">
+                  <span>{LEAVE_TYPE_VN[selected.leave_type] ?? selected.leave_type}</span>
+                  <StatusBadge
+                    label={selected.leave_unit === 'hourly' ? 'Nghỉ theo giờ' : 'Nghỉ nguyên ngày'}
+                    variant={selected.leave_unit === 'hourly' ? 'info' : 'dismissed'}
+                  />
+                </dd>
               </div>
               <div>
-                <dt className="text-slate-500">Số ngày (ngày lịch)</dt>
-                <dd className="font-semibold">{selected.leave_days} ngày</dd>
-              </div>
-              <div>
-                <dt className="text-slate-500">Thời gian</dt>
+                <dt className="text-slate-500">
+                  {selected.leave_unit === 'hourly' ? 'Tổng số giờ nghỉ' : 'Số ngày (ngày lịch)'}
+                </dt>
                 <dd className="font-semibold">
-                  {selected.from_date} → {selected.to_date}
+                  {selected.leave_unit === 'hourly' && selected.leave_hours != null
+                    ? `${formatLeaveNumber(selected.leave_hours)} giờ (${formatLeaveNumber(selected.leave_days)} ngày phép)`
+                    : `${formatLeaveNumber(selected.leave_days)} ngày`}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">
+                  {selected.leave_unit === 'hourly' ? 'Ngày & Khoảng giờ' : 'Thời gian'}
+                </dt>
+                <dd className="font-semibold">
+                  {selected.leave_unit === 'hourly' && selected.start_time && selected.end_time
+                    ? `${selected.from_date} · ${selected.start_time} – ${selected.end_time}`
+                    : `${selected.from_date} → ${selected.to_date}`}
                 </dd>
               </div>
               <div>
@@ -563,7 +814,11 @@ export const LeavesPage: React.FC = () => {
       <ConfirmModal
         isOpen={Boolean(cancelTarget)}
         title="Xác nhận hủy đơn nghỉ phép"
-        description={`Bạn chắc chắn muốn hủy đơn #${cancelTarget?.request_id} (${cancelTarget?.from_date} → ${cancelTarget?.to_date}) đang chờ duyệt?`}
+        description={
+          cancelTarget?.leave_unit === 'hourly' && cancelTarget?.start_time && cancelTarget?.end_time
+            ? `Bạn chắc chắn muốn hủy đơn #${cancelTarget.request_id} (${cancelTarget.from_date} · ${cancelTarget.start_time}–${cancelTarget.end_time}) đang chờ duyệt?`
+            : `Bạn chắc chắn muốn hủy đơn #${cancelTarget?.request_id} (${cancelTarget?.from_date} → ${cancelTarget?.to_date}) đang chờ duyệt?`
+        }
         confirmLabel="Xác nhận hủy"
         isDanger
         isLoading={submitting}

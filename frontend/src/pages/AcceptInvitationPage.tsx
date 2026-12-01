@@ -85,8 +85,8 @@ export const AcceptInvitationPage: React.FC = () => {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-2xl border border-brand-border bg-white p-6 sm:p-8 shadow-sm">
+    <div className="min-h-screen bg-brand-bg flex items-center justify-center p-4">
+      <div className="w-full max-w-lg rounded-card border border-brand-border bg-white p-6 sm:p-8 shadow-card">
         <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-brand-blue mb-2">
           <ShieldCheck className="w-4 h-4" />
           HR Attendance Copilot • Kích hoạt tài khoản nhân viên

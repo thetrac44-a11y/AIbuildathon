@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Activity, Database, ScrollText, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Activity, Database } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../config/navigation';
 import { apiFetch, ApiError } from '../lib/api';
@@ -7,6 +7,8 @@ import { ColumnDef, DataTable } from '../components/ui/DataTable';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+import { FilterBar } from '../components/ui/FilterBar';
+import { Modal, PageHeader, Tabs } from '../components/ui/Card';
 
 interface ActivityRow {
   id: number;
@@ -42,6 +44,7 @@ export const AuditLogsPage: React.FC = () => {
   const [tab, setTab] = useState<'activity' | 'queries'>('activity');
   const [activities, setActivities] = useState<ActivityRow[]>([]);
   const [queries, setQueries] = useState<QueryAuditRow[]>([]);
+  const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -72,17 +75,66 @@ export const AuditLogsPage: React.FC = () => {
     loadData();
   }, [loadData]);
 
+  const filteredActivities = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return activities;
+    return activities.filter(
+      (r) =>
+        (r.actor_username || r.actor_user_id).toLowerCase().includes(q) ||
+        r.action.toLowerCase().includes(q) ||
+        r.entity_type.toLowerCase().includes(q) ||
+        String(r.entity_id).toLowerCase().includes(q)
+    );
+  }, [activities, search]);
+
+  const filteredQueries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return queries;
+    return queries.filter(
+      (r) =>
+        (r.username || r.user_id).toLowerCase().includes(q) ||
+        r.query_text.toLowerCase().includes(q) ||
+        (r.tool_name || '').toLowerCase().includes(q)
+    );
+  }, [queries, search]);
+
   const actCols: ColumnDef<ActivityRow>[] = [
-    { key: 'created_at', header: 'Thời gian' },
-    { key: 'actor_username', header: 'Người thực hiện', render: (r) => r.actor_username || r.actor_user_id },
-    { key: 'action', header: 'Hành động', render: (r) => <StatusBadge label={r.action} variant="info" /> },
-    { key: 'entity_type', header: 'Đối tượng' },
-    { key: 'entity_id', header: 'Mã', render: (r) => <span className="font-mono text-[11px]">{r.entity_id}</span> },
+    {
+      key: 'created_at',
+      header: 'Thời gian',
+      render: (r) => <span className="font-mono text-[11px] text-slate-600">{r.created_at}</span>,
+    },
+    {
+      key: 'actor_username',
+      header: 'Người thực hiện',
+      render: (r) => <span className="font-medium text-slate-900">{r.actor_username || r.actor_user_id}</span>,
+    },
+    {
+      key: 'action',
+      header: 'Hành động',
+      render: (r) => <StatusBadge label={r.action} variant="info" showDot={false} />,
+    },
+    {
+      key: 'entity',
+      header: 'Đối tượng & Mã',
+      render: (r) => (
+        <div className="flex items-center gap-1.5">
+          <span className="text-slate-700 font-medium">{r.entity_type}</span>
+          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+            #{r.entity_id}
+          </span>
+        </div>
+      ),
+    },
     {
       key: 'detail',
       header: 'Chi tiết',
       render: (r) => (
-        <button type="button" onClick={() => setSelectedActivity(r)} className="text-brand-blue font-semibold hover:underline">
+        <button
+          type="button"
+          onClick={() => setSelectedActivity(r)}
+          className="text-brand-blue font-semibold hover:underline"
+        >
           Xem JSON
         </button>
       ),
@@ -90,12 +142,31 @@ export const AuditLogsPage: React.FC = () => {
   ];
 
   const qCols: ColumnDef<QueryAuditRow>[] = [
-    { key: 'asked_at', header: 'Thời gian' },
-    { key: 'username', header: 'Người dùng', render: (r) => r.username || r.user_id },
-    { key: 'role', header: 'Vai trò', render: (r) => <StatusBadge label={r.role.toUpperCase()} variant="info" /> },
-    { key: 'scope', header: 'Phạm vi' },
-    { key: 'query_text', header: 'Nội dung truy vấn', render: (r) => <span className="block max-w-xs truncate">{r.query_text}</span> },
-    { key: 'tool_name', header: 'SQL Tool', render: (r) => <span className="font-mono text-[11px]">{r.tool_name || '—'}</span> },
+    {
+      key: 'asked_at',
+      header: 'Thời gian',
+      render: (r) => <span className="font-mono text-[11px] text-slate-600">{r.asked_at}</span>,
+    },
+    {
+      key: 'username',
+      header: 'Người dùng',
+      render: (r) => (
+        <div>
+          <p className="font-medium text-slate-900">{r.username || r.user_id}</p>
+          <p className="text-[10.5px] text-slate-500 uppercase">{r.role} · {r.scope}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'query_text',
+      header: 'Nội dung truy vấn',
+      render: (r) => <span className="block max-w-xs truncate text-slate-700">{r.query_text}</span>,
+    },
+    {
+      key: 'tool_name',
+      header: 'SQL Tool',
+      render: (r) => <span className="font-mono text-[11px] text-slate-600">{r.tool_name || '—'}</span>,
+    },
     { key: 'result_count', header: 'Số dòng' },
     {
       key: 'status',
@@ -111,7 +182,11 @@ export const AuditLogsPage: React.FC = () => {
       key: 'sql',
       header: 'SQL Trace',
       render: (r) => (
-        <button type="button" onClick={() => setSelectedQuery(r)} className="text-brand-blue font-semibold hover:underline">
+        <button
+          type="button"
+          onClick={() => setSelectedQuery(r)}
+          className="text-brand-blue font-semibold hover:underline"
+        >
           Xem
         </button>
       ),
@@ -120,98 +195,138 @@ export const AuditLogsPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-brand-navy/10 text-brand-navy flex items-center justify-center">
-            <ScrollText className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">Nhật ký Kiểm toán (Audit Logs)</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Theo dõi thay đổi tài khoản, phân quyền, cấu hình hệ thống và truy vấn AI SQL Guard (không lưu mật khẩu/secret).
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTab('activity')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold ${
-              tab === 'activity' ? 'bg-brand-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5" /> Activity Logs
-          </button>
-          {canViewQueryAudit && (
-            <button
-              type="button"
-              onClick={() => setTab('queries')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold ${
-                tab === 'queries' ? 'bg-brand-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              <Database className="w-3.5 h-3.5" /> Query Audit Logs
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHeader
+        title="Nhật ký Kiểm toán (Audit Logs)"
+        subtitle="Theo dõi thay đổi tài khoản, phân quyền, cấu hình hệ thống và truy vấn AI SQL Guard (không lưu mật khẩu/secret)."
+        actions={
+          <Tabs
+            activeId={tab}
+            onChange={(id) => {
+              setTab(id as 'activity' | 'queries');
+              setSearch('');
+            }}
+            tabs={[
+              {
+                id: 'activity',
+                label: 'Nhật ký hoạt động',
+                icon: <Activity className="w-3.5 h-3.5" />,
+              },
+              ...(canViewQueryAudit
+                ? [
+                    {
+                      id: 'queries',
+                      label: 'Truy vấn AI SQL',
+                      icon: <Database className="w-3.5 h-3.5" />,
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        }
+      />
 
-      {tab === 'queries' && canViewQueryAudit && (
-        <div className="flex items-center gap-3 bg-white border border-brand-border rounded-card px-4 py-3 text-xs">
-          <span className="font-semibold text-slate-700">Lọc theo vai trò:</span>
-          <select
-            value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value)}
-            className="px-3 py-1.5 rounded-lg border border-brand-border bg-brand-bg/60"
-          >
-            <option value="all">Tất cả 5 vai trò</option>
-            <option value="employee">Employee</option>
-            <option value="manager">Manager</option>
-            <option value="hr">HR</option>
-            <option value="executive">Executive</option>
-            <option value="admin">Admin</option>
-          </select>
-        </div>
-      )}
+      <FilterBar
+        searchPlaceholder={
+          tab === 'activity'
+            ? 'Tìm người thực hiện, hành động hoặc đối tượng...'
+            : 'Tìm người dùng, câu hỏi AI hoặc SQL tool...'
+        }
+        searchValue={search}
+        onSearchChange={setSearch}
+        selectLabel={tab === 'queries' && canViewQueryAudit ? 'Vai trò' : undefined}
+        selectValue={roleFilter}
+        onSelectChange={tab === 'queries' && canViewQueryAudit ? setRoleFilter : undefined}
+        selectOptions={
+          tab === 'queries' && canViewQueryAudit
+            ? [
+                { value: 'all', label: 'Tất cả 5 vai trò' },
+                { value: 'employee', label: 'Employee' },
+                { value: 'manager', label: 'Manager' },
+                { value: 'hr', label: 'HR' },
+                { value: 'executive', label: 'Executive' },
+                { value: 'admin', label: 'Admin' },
+              ]
+            : undefined
+        }
+      />
 
       {loading && <LoadingSkeleton rows={5} />}
       {!loading && error && <ErrorState message={error} onRetry={loadData} />}
       {!loading && !error && tab === 'activity' && (
-        <DataTable columns={actCols} data={activities} rowKey={(r) => String(r.id)} emptyTitle="Chưa có nhật ký hoạt động" />
+        <DataTable
+          columns={actCols}
+          data={filteredActivities}
+          rowKey={(r) => String(r.id)}
+          emptyTitle="Chưa có nhật ký hoạt động"
+          clientPageSize={20}
+        />
       )}
       {!loading && !error && tab === 'queries' && (
-        <DataTable columns={qCols} data={queries} rowKey={(r) => String(r.id)} emptyTitle="Chưa có nhật ký truy vấn AI" />
+        <DataTable
+          columns={qCols}
+          data={filteredQueries}
+          rowKey={(r) => String(r.id)}
+          emptyTitle="Chưa có nhật ký truy vấn AI"
+          clientPageSize={20}
+        />
       )}
 
-      {selectedActivity && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-lg rounded-card border border-brand-border bg-white p-6 shadow-xl space-y-3 text-xs">
-            <div className="flex items-center justify-between pb-2 border-b border-brand-border">
-              <h3 className="text-sm font-bold text-slate-900">Chi tiết Activity #{selectedActivity.id}</h3>
-              <button type="button" onClick={() => setSelectedActivity(null)}><X className="w-4 h-4" /></button>
+      <Modal
+        isOpen={Boolean(selectedActivity)}
+        onClose={() => setSelectedActivity(null)}
+        title={selectedActivity ? `Chi tiết Activity #${selectedActivity.id}` : ''}
+        subtitle={
+          selectedActivity
+            ? `${selectedActivity.actor_username || selectedActivity.actor_user_id} · ${selectedActivity.action} · ${selectedActivity.created_at}`
+            : undefined
+        }
+      >
+        {selectedActivity && (
+          <div className="space-y-3 text-xs">
+            <div>
+              <p className="font-semibold text-slate-700 mb-1">Dữ liệu trước thay đổi</p>
+              <pre className="p-3 rounded-control bg-slate-50 border border-brand-border overflow-x-auto text-[11px] font-mono">
+                {selectedActivity.before_json || 'null'}
+              </pre>
             </div>
-            <p><strong>Trước:</strong></p>
-            <pre className="p-2.5 rounded-lg bg-slate-50 border border-brand-border overflow-x-auto text-[11px]">{selectedActivity.before_json || 'null'}</pre>
-            <p><strong>Sau:</strong></p>
-            <pre className="p-2.5 rounded-lg bg-slate-50 border border-brand-border overflow-x-auto text-[11px]">{selectedActivity.after_json || 'null'}</pre>
+            <div>
+              <p className="font-semibold text-slate-700 mb-1">Dữ liệu sau thay đổi</p>
+              <pre className="p-3 rounded-control bg-slate-50 border border-brand-border overflow-x-auto text-[11px] font-mono">
+                {selectedActivity.after_json || 'null'}
+              </pre>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {selectedQuery && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-lg rounded-card border border-brand-border bg-white p-6 shadow-xl space-y-3 text-xs">
-            <div className="flex items-center justify-between pb-2 border-b border-brand-border">
-              <h3 className="text-sm font-bold text-slate-900">Query Audit #{selectedQuery.id}</h3>
-              <button type="button" onClick={() => setSelectedQuery(null)}><X className="w-4 h-4" /></button>
+      <Modal
+        isOpen={Boolean(selectedQuery)}
+        onClose={() => setSelectedQuery(null)}
+        title={selectedQuery ? `Query Audit #${selectedQuery.id}` : ''}
+        subtitle={
+          selectedQuery ? `${selectedQuery.username || selectedQuery.user_id} · ${selectedQuery.asked_at}` : undefined
+        }
+      >
+        {selectedQuery && (
+          <div className="space-y-3 text-xs">
+            <div>
+              <p className="font-semibold text-slate-700">Câu hỏi</p>
+              <p className="mt-1 p-2.5 rounded-control bg-slate-50 border border-brand-border text-slate-800">
+                {selectedQuery.query_text}
+              </p>
             </div>
-            <p><strong>Câu hỏi:</strong> {selectedQuery.query_text}</p>
-            <p><strong>Loại / Phạm vi:</strong> {selectedQuery.query_type} · {selectedQuery.scope}</p>
-            <p><strong>SQL đã thực thi:</strong></p>
-            <pre className="p-2.5 rounded-lg bg-slate-50 border border-brand-border overflow-x-auto text-[11px] whitespace-pre-wrap">{selectedQuery.sql_text || '(Không chạy SQL — bị chặn hoặc yêu cầu làm rõ)'}</pre>
+            <p className="text-slate-600">
+              <strong>Loại / Phạm vi:</strong> {selectedQuery.query_type} · {selectedQuery.scope}
+            </p>
+            <div>
+              <p className="font-semibold text-slate-700 mb-1">SQL đã thực thi</p>
+              <pre className="p-3 rounded-control bg-slate-50 border border-brand-border overflow-x-auto text-[11px] font-mono whitespace-pre-wrap">
+                {selectedQuery.sql_text || '(Không chạy SQL — bị chặn hoặc yêu cầu làm rõ)'}
+              </pre>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 };

@@ -129,21 +129,21 @@ export const App: React.FC = () => {
           flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
-          gap: 14,
-          background: '#07131e',
-          color: '#eef6fa',
+          gap: 12,
+          background: '#F8FAFC',
+          color: '#0F172A',
           padding: 24,
         }}
       >
         <div className="kiosk-brand-mark" aria-hidden="true">
           F
         </div>
-        <Loader2 size={28} color="#34d399" className="animate-spin" />
-        <p style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#ffffff' }}>
+        <Loader2 size={24} color="#2563EB" className="animate-spin" />
+        <p style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#0f172a' }}>
           FaceFlow · HR Attendance Copilot
         </p>
-        <p style={{ margin: 0, fontSize: 13, color: '#9cb6c7' }}>
-          Đang tự động xác thực thiết bị máy chấm công...
+        <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>
+          Đang kiểm tra trạng thái thiết bị máy chấm công...
         </p>
       </div>
     );
@@ -166,7 +166,7 @@ export const App: React.FC = () => {
               F
             </div>
             <div style={{ textAlign: 'left' }}>
-              <strong style={{ display: 'block', fontSize: 19, color: '#ffffff' }}>FaceFlow</strong>
+              <strong style={{ display: 'block', fontSize: 18, color: '#0f172a' }}>FaceFlow</strong>
               <p className="ff-eyebrow" style={{ margin: 0 }}>
                 HR ATTENDANCE COPILOT
               </p>
@@ -175,20 +175,20 @@ export const App: React.FC = () => {
 
           <div
             style={{
-              width: 60,
-              height: 60,
-              borderRadius: 16,
-              background: 'rgba(248, 113, 113, 0.14)',
-              border: '1px solid rgba(248, 113, 113, 0.42)',
+              width: 56,
+              height: 56,
+              borderRadius: 12,
+              background: '#fef2f2',
+              border: '1px solid #fecaca',
               display: 'grid',
               placeItems: 'center',
               margin: '0 auto 14px',
-              color: '#f87171',
+              color: '#b91c1c',
             }}
           >
-            <WifiOff size={28} />
+            <WifiOff size={26} />
           </div>
-          <h1 style={{ margin: '0 0 8px', fontSize: 22, fontWeight: 800, color: '#ffffff' }}>
+          <h1 style={{ margin: '0 0 8px', fontSize: 20, fontWeight: 700, color: '#0f172a' }}>
             Mất kết nối máy chủ HR Backend
           </h1>
           <p className="ff-subtext">
@@ -202,7 +202,7 @@ export const App: React.FC = () => {
             className="ff-btn primary full"
             style={{ marginTop: 18 }}
           >
-            <RefreshCw size={16} className={rechecking ? 'animate-spin' : ''} />
+            <RefreshCw size={15} className={rechecking ? 'animate-spin' : ''} />
             {rechecking ? 'Đang thử kết nối lại...' : 'Thử kết nối lại'}
           </button>
         </div>

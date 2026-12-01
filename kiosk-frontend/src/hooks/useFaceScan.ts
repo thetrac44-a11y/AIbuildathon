@@ -31,12 +31,20 @@ export interface LivenessCaptureProgress {
 }
 
 const SUCCESS_OVERLAY_MS = 4200;
+const SUCCESS_WARNING_OVERLAY_MS = 6200;
 const FEEDBACK_RESET_MS = 3200;
 const ERROR_RESET_MS = 4000;
 const DEFAULT_LIVENESS_FRAMES = 4;
 const DEFAULT_LIVENESS_GAP_MS = 240;
 const FRAME_COLLECTION_TIMEOUT_MS = 4500;
 const SCAN_WATCHDOG_TIMEOUT_MS = 18000;
+
+function createScanRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `kiosk-${crypto.randomUUID()}`;
+  }
+  return `kiosk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -270,6 +278,12 @@ export function useFaceScan({
         let livenessFramesPayload: string[] | undefined;
         const needLiveness = livenessRequiredRef.current;
 
+        // Unified calm PROCESSING state across capture + Liveness + recognition + attendance save
+        // (Zero 4-step technical status flicker for employees; keep technical traces in developer console only!)
+        setPipelineStage('recognizing');
+        setUiState('processing');
+        setStatusMessage('Đang nhận diện khuôn mặt...');
+
         if (needLiveness) {
           const targetCount = Math.max(
             3,
@@ -279,9 +293,6 @@ export function useFaceScan({
           const collectStartedAt = Date.now();
 
           burstFrames.push(firstFrame);
-          setPipelineStage('collecting_frames');
-          setUiState('collecting_frames');
-          setStatusMessage('Đang thu thập dữ liệu camera. Vui lòng chớp mắt hoặc chuyển động đầu nhẹ.');
           setLivenessProgress({ captured: 1, total: targetCount });
 
           for (let i = 1; i < targetCount; i += 1) {
@@ -293,7 +304,7 @@ export function useFaceScan({
               setLivenessProgress(null);
               setPipelineStage('failed');
               setUiState('camera_insufficient_data');
-              setStatusMessage('Không đủ dữ liệu camera (quá thời gian thu khung hình). Vui lòng thử lại.');
+              setStatusMessage('Không đủ dữ liệu camera. Vui lòng giữ khuôn mặt ổn định và thử lại.');
               cooldownUntilRef.current = Date.now() + FEEDBACK_RESET_MS;
               scheduleResetToIdle(FEEDBACK_RESET_MS);
               return;
@@ -302,7 +313,7 @@ export function useFaceScan({
               setLivenessProgress(null);
               setPipelineStage('failed');
               setUiState('camera_permission_required');
-              setStatusMessage('Camera bị gián đoạn trong lúc thu thập dữ liệu. Vui lòng bật lại camera.');
+              setStatusMessage('Camera bị gián đoạn trong lúc nhận diện. Vui lòng bật lại camera.');
               return;
             }
             const nextFrame = captureFrameRef.current();
@@ -326,44 +337,8 @@ export function useFaceScan({
 
         if (!mountedRef.current || scanTimedOutByWatchdog) return;
 
-        // Transition through active server-verification stages while awaiting POST /api/kiosk/scan
-        if (needLiveness) {
-          setPipelineStage('liveness_checking');
-          setUiState('liveness_verifying');
-          setStatusMessage('Đang xác minh người thật...');
-
-          stageTimersRef.current.push(
-            window.setTimeout(() => {
-              if (!mountedRef.current || !inFlightRef.current) return;
-              setPipelineStage('recognizing');
-              setUiState('processing');
-              setStatusMessage('Đang nhận diện nhân viên...');
-            }, 550)
-          );
-          stageTimersRef.current.push(
-            window.setTimeout(() => {
-              if (!mountedRef.current || !inFlightRef.current) return;
-              setPipelineStage('attendance_processing');
-              setUiState('attendance_processing');
-              setStatusMessage('Đang xử lý chấm công...');
-            }, 1150)
-          );
-        } else {
-          setPipelineStage('recognizing');
-          setUiState('processing');
-          setStatusMessage('Đang nhận diện nhân viên...');
-
-          stageTimersRef.current.push(
-            window.setTimeout(() => {
-              if (!mountedRef.current || !inFlightRef.current) return;
-              setPipelineStage('attendance_processing');
-              setUiState('attendance_processing');
-              setStatusMessage('Đang xử lý chấm công...');
-            }, 650)
-          );
-        }
-
-        const res = await scanFaceFrame(primaryFrame, livenessFramesPayload);
+        const scanRequestId = createScanRequestId();
+        const res = await scanFaceFrame(primaryFrame, livenessFramesPayload, scanRequestId);
         clearStageTimers();
         if (!mountedRef.current || scanTimedOutByWatchdog) return;
 
@@ -391,12 +366,17 @@ export function useFaceScan({
           Boolean(res.employee);
 
         if (isConfirmedSuccess) {
+          const hasWarnings =
+            Boolean(res.has_warnings) ||
+            Boolean(res.needs_hr_review) ||
+            (Array.isArray(res.warnings) && res.warnings.length > 0);
+          const displayDurationMs = hasWarnings ? SUCCESS_WARNING_OVERLAY_MS : SUCCESS_OVERLAY_MS;
           setPipelineStage('success');
           setUiState('recognition_success');
           setStatusMessage(res.message || 'Chấm công thành công.');
           setShowSuccessOverlay(true);
           onPunchRecordedRef.current?.();
-          cooldownUntilRef.current = Date.now() + SUCCESS_OVERLAY_MS;
+          cooldownUntilRef.current = Date.now() + displayDurationMs;
           overlayTimerRef.current = window.setTimeout(() => {
             overlayTimerRef.current = null;
             if (!mountedRef.current) return;
@@ -406,7 +386,7 @@ export function useFaceScan({
             setPipelineStage('idle');
             setUiState('camera_ready');
             setStatusMessage('Sẵn sàng chấm công');
-          }, SUCCESS_OVERLAY_MS);
+          }, displayDurationMs);
         } else if (res.status === 'liveness_failed') {
           setPipelineStage('failed');
           setUiState('liveness_failed');

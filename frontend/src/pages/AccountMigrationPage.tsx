@@ -19,6 +19,7 @@ import { apiFetch, ApiError } from '../lib/api';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+import { Alert, Button, Card, PageHeader } from '../components/ui';
 
 interface MigrationSummary {
   total_users: number;
@@ -331,98 +332,90 @@ export const AccountMigrationPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Header */}
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-600/10 text-brand-blue flex items-center justify-center">
-            <ArrowRightLeft className="w-5 h-5" />
+      <PageHeader
+        icon={<ArrowRightLeft className="w-5 h-5" />}
+        title="Di chuyển tài khoản sang Supabase Auth"
+        badge={<StatusBadge label={`Mode: ${summary.auth_migration_mode}`} variant="info" />}
+        description="Chế độ Dry-Run kiểm tra toàn bộ tài khoản nội bộ (không tự ý gửi email hàng loạt). Quản trị viên kiểm duyệt trước khi gửi từng đợt an toàn."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/admin/accounts"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-control border border-brand-border bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Quay lại Tài khoản
+            </Link>
+            <Button
+              variant="primary"
+              size="md"
+              onClick={loadDryRun}
+              disabled={loading}
+              leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />}
+            >
+              Chạy lại Dry-Run
+            </Button>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-lg font-bold text-slate-900">Di chuyển tài khoản sang Supabase Auth</h2>
-              <StatusBadge label={`Mode: ${summary.auth_migration_mode}`} variant="info" />
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Chế độ Dry-Run kiểm tra toàn bộ tài khoản nội bộ (không tự ý gửi email hàng loạt). Quản trị viên kiểm duyệt trước khi gửi từng đợt an toàn.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Link
-            to="/admin/accounts"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-brand-border text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Quay lại Tài khoản
-          </Link>
-          <button
-            type="button"
-            onClick={loadDryRun}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-navy text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Chạy lại Dry-Run
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       {/* Environment & SMTP Safety Warnings */}
       {(!summary.smtp_configured || !summary.supabase_admin_reachable) && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 space-y-1.5 text-xs text-amber-900">
-          <div className="flex items-center gap-2 font-semibold">
-            <ShieldAlert className="w-4 h-4 text-brand-amber" />
-            <span>Cảnh báo cấu hình gửi email trước khi di chuyển hàng loạt</span>
+        <Alert
+          variant="warning"
+          icon={<ShieldAlert className="w-4 h-4" />}
+          title="Cảnh báo cấu hình gửi email trước khi di chuyển hàng loạt"
+        >
+          <div className="space-y-1">
+            {!summary.smtp_configured && (
+              <p>
+                • <strong>Custom SMTP chưa được bật (SUPABASE_SMTP_CONFIGURED=false):</strong> Dịch vụ email mặc định của Supabase có giới hạn rất thấp. Hãy cấu hình Custom SMTP trên Supabase Dashboard trước khi mời hàng loạt.
+              </p>
+            )}
+            {!summary.supabase_admin_reachable && (
+              <p>
+                • <strong>Supabase Auth Admin API:</strong>{' '}
+                {summary.supabase_admin_error || 'Chưa kết nối được hoặc thiếu SUPABASE_SECRET_KEY trên Backend.'}
+              </p>
+            )}
           </div>
-          {!summary.smtp_configured && (
-            <p>
-              • <strong>Custom SMTP chưa được bật (SUPABASE_SMTP_CONFIGURED=false):</strong> Dịch vụ email mặc định của Supabase có giới hạn rất thấp. Hãy cấu hình Custom SMTP trên Supabase Dashboard trước khi mời hàng loạt.
-            </p>
-          )}
-          {!summary.supabase_admin_reachable && (
-            <p>
-              • <strong>Supabase Auth Admin API:</strong>{' '}
-              {summary.supabase_admin_error || 'Chưa kết nối được hoặc thiếu SUPABASE_SECRET_KEY trên Backend.'}
-            </p>
-          )}
-        </div>
+        </Alert>
       )}
 
       {/* Dry-Run KPI Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        <div className="rounded-card border border-brand-border bg-white p-4">
-          <p className="text-[11px] text-slate-500">Tổng tài khoản / NV</p>
-          <p className="mt-1 text-xl font-bold text-slate-900">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5">
+        <div className="rounded-card border border-brand-border bg-white p-4 shadow-card">
+          <p className="text-[11px] font-medium text-slate-500">Tổng tài khoản / NV</p>
+          <p className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">
             {summary.total_users} <span className="text-xs font-normal text-slate-400">/ {summary.total_employees}</span>
           </p>
         </div>
-        <div className="rounded-card border border-emerald-200 bg-emerald-50/40 p-4">
-          <p className="text-[11px] text-emerald-800">Đã kích hoạt Supabase</p>
-          <p className="mt-1 text-xl font-bold text-brand-green">{summary.linked_active_count}</p>
+        <div className="rounded-card border border-emerald-200 bg-white p-4 shadow-card">
+          <p className="text-[11px] font-medium text-emerald-700">Đã kích hoạt Supabase</p>
+          <p className="mt-1.5 text-xl font-bold text-brand-green tabular-nums">{summary.linked_active_count}</p>
         </div>
-        <div className="rounded-card border border-blue-200 bg-blue-50/40 p-4">
-          <p className="text-[11px] text-brand-navy">Legacy đủ điều kiện mời</p>
-          <p className="mt-1 text-xl font-bold text-brand-blue">{summary.eligible_for_invite_count}</p>
+        <div className="rounded-card border border-blue-200 bg-white p-4 shadow-card">
+          <p className="text-[11px] font-medium text-brand-navy">Legacy đủ điều kiện mời</p>
+          <p className="mt-1.5 text-xl font-bold text-brand-blue tabular-nums">{summary.eligible_for_invite_count}</p>
         </div>
-        <div className="rounded-card border border-amber-200 bg-amber-50/40 p-4">
-          <p className="text-[11px] text-amber-800">Đang chờ kích hoạt</p>
-          <p className="mt-1 text-xl font-bold text-brand-amber">{summary.invitation_pending_count}</p>
+        <div className="rounded-card border border-amber-200 bg-white p-4 shadow-card">
+          <p className="text-[11px] font-medium text-amber-800">Đang chờ kích hoạt</p>
+          <p className="mt-1.5 text-xl font-bold text-brand-amber tabular-nums">{summary.invitation_pending_count}</p>
         </div>
-        <div className="rounded-card border border-red-200 bg-red-50/40 p-4">
-          <p className="text-[11px] text-brand-red">Lỗi / Lệch / Trùng Auth</p>
-          <p className="mt-1 text-xl font-bold text-brand-red">
+        <div className="rounded-card border border-red-200 bg-white p-4 shadow-card">
+          <p className="text-[11px] font-medium text-brand-red">Lỗi / Lệch / Trùng Auth</p>
+          <p className="mt-1.5 text-xl font-bold text-brand-red tabular-nums">
             {summary.invite_failed_count + summary.ineligible_count}
           </p>
         </div>
-        <div className="rounded-card border border-slate-200 bg-slate-50 p-4">
-          <p className="text-[11px] text-slate-600">NV chưa có tài khoản</p>
-          <p className="mt-1 text-xl font-bold text-slate-900">{summary.unlinked_employees_count}</p>
+        <div className="rounded-card border border-brand-border bg-white p-4 shadow-card">
+          <p className="text-[11px] font-medium text-slate-500">NV chưa có tài khoản</p>
+          <p className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">{summary.unlinked_employees_count}</p>
         </div>
       </div>
 
       {/* Tabs + Search + Bulk Action Bar */}
-      <div className="rounded-card border border-brand-border bg-white p-4 shadow-sm space-y-3">
+      <Card padding="sm" className="space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
@@ -633,7 +626,7 @@ export const AccountMigrationPage: React.FC = () => {
             </table>
           </div>
         )}
-      </div>
+      </Card>
 
       {/* Bulk Preview & Explicit Confirmation Modal */}
       {bulkPreview && (

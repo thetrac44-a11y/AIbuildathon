@@ -43,33 +43,33 @@ export const DeviceUnregisteredPage: React.FC<DeviceUnregisteredPageProps> = ({
           <div className="kiosk-brand-mark" aria-hidden="true">
             F
           </div>
-          <div style={{ textAlign: 'left' }}>
-            <strong style={{ display: 'block', fontSize: 20, color: '#ffffff', letterSpacing: '-0.03em' }}>
-              FaceFlow
-            </strong>
-            <p className="ff-eyebrow" style={{ margin: 0 }}>
-              HR ATTENDANCE COPILOT · FACE KIOSK
-            </p>
+            <div style={{ textAlign: 'left' }}>
+              <strong style={{ display: 'block', fontSize: 19, color: '#0f172a', letterSpacing: '-0.02em' }}>
+                FaceFlow
+              </strong>
+              <p className="ff-eyebrow" style={{ margin: 0 }}>
+                HR ATTENDANCE COPILOT · FACE KIOSK
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div
-          style={{
-            width: 64,
-            height: 64,
-            borderRadius: 18,
-            background: isRevoked ? 'rgba(248, 113, 113, 0.14)' : 'rgba(251, 191, 36, 0.14)',
-            border: isRevoked ? '1px solid rgba(248, 113, 113, 0.4)' : '1px solid rgba(251, 191, 36, 0.4)',
-            display: 'grid',
-            placeItems: 'center',
-            margin: '0 auto 16px',
-            color: isRevoked ? '#f87171' : '#fbbf24',
-          }}
-        >
-          {isRevoked ? <ShieldOff size={32} /> : <ShieldAlert size={32} />}
-        </div>
+          <div
+            style={{
+              width: 58,
+              height: 58,
+              borderRadius: 12,
+              background: isRevoked ? '#fef2f2' : '#fffbeb',
+              border: isRevoked ? '1px solid #fecaca' : '1px solid #fde68a',
+              display: 'grid',
+              placeItems: 'center',
+              margin: '0 auto 14px',
+              color: isRevoked ? '#b91c1c' : '#b45309',
+            }}
+          >
+            {isRevoked ? <ShieldOff size={28} /> : <ShieldAlert size={28} />}
+          </div>
 
-        <h1 style={{ margin: '0 0 10px', fontSize: 22, fontWeight: 800, color: '#ffffff' }}>
+          <h1 style={{ margin: '0 0 10px', fontSize: 20, fontWeight: 700, color: '#0f172a' }}>
           {isRevoked
             ? 'Thiết bị đã bị vô hiệu hóa hoặc thu hồi'
             : 'Thiết bị chưa được đăng ký kích hoạt'}
@@ -111,9 +111,9 @@ export const DeviceUnregisteredPage: React.FC<DeviceUnregisteredPageProps> = ({
           style={{
             marginTop: 18,
             paddingTop: 12,
-            borderTop: '1px solid #e6eff0',
+            borderTop: '1px solid #E2E8F0',
             fontSize: 12,
-            color: '#6b858e',
+            color: '#64748B',
             display: 'flex',
             justifyContent: 'space-between',
             gap: 10,

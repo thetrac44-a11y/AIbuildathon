@@ -193,7 +193,7 @@ def _ensure_sqlite_rbac_schema(conn: Any) -> Dict[str, Any]:
                 conn.execute("ALTER TABLE query_audit_log ADD COLUMN success INTEGER NOT NULL DEFAULT 1;")
                 changes.append("added query_audit_log.success")
 
-    # 3. Add requires_executive_approval to leave_requests + refresh v_leave_requests
+    # 3. Add requires_executive_approval to leave_requests + refresh core views
     if _sqlite_table_exists(conn, "leave_requests"):
         lr_cols = _sqlite_column_names(conn, "leave_requests")
         if "requires_executive_approval" not in lr_cols:
@@ -202,8 +202,6 @@ def _ensure_sqlite_rbac_schema(conn: Any) -> Dict[str, Any]:
             )
             changes.append("added leave_requests.requires_executive_approval")
         conn.execute("DROP VIEW IF EXISTS v_employees;")
-        conn.execute("DROP VIEW IF EXISTS v_attendance_daily;")
-        conn.execute("DROP VIEW IF EXISTS v_leave_requests;")
         conn.execute("DROP VIEW IF EXISTS v_anomalies;")
         conn.execute(
             """
@@ -215,64 +213,6 @@ def _ensure_sqlite_rbac_schema(conn: Any) -> Dict[str, Any]:
             FROM employees e
             JOIN departments d ON d.department_id = e.department_id
             LEFT JOIN employees m ON m.employee_id = e.manager_id;
-            """
-        )
-        if _sqlite_table_exists(conn, "attendance") and _sqlite_table_exists(conn, "holidays"):
-            conn.execute(
-                """
-                CREATE VIEW v_attendance_daily AS
-                SELECT
-                    a.id, a.employee_id, e.full_name, e.department_id, d.name AS department_name,
-                    a.work_date, substr(a.work_date, 1, 7) AS period, a.check_in, a.check_out, a.status, a.source,
-                    CASE
-                        WHEN a.status = 'present' AND a.check_in IS NOT NULL
-                             AND (julianday(a.check_in) - julianday(a.work_date || ' 08:30:00')) * 1440.0 > 5.0
-                        THEN CAST(ROUND((julianday(a.check_in) - julianday(a.work_date || ' 08:30:00')) * 1440.0) AS INTEGER)
-                        ELSE 0
-                    END AS late_minutes,
-                    CASE
-                        WHEN a.status = 'present' AND a.check_in IS NOT NULL
-                             AND (julianday(a.check_in) - julianday(a.work_date || ' 08:30:00')) * 1440.0 > 5.0
-                        THEN 1 ELSE 0
-                    END AS is_late,
-                    CASE
-                        WHEN a.status = 'present' AND a.check_in IS NOT NULL AND a.check_out IS NOT NULL THEN
-                            ROUND(MAX(0.0, (julianday(a.check_out) - julianday(a.check_in)) * 24.0
-                                - CASE WHEN (julianday(a.check_out) - julianday(a.check_in)) * 24.0 > 5.0 THEN 1.0 ELSE 0.0 END), 2)
-                        ELSE 0.0
-                    END AS work_hours,
-                    CASE WHEN CAST(strftime('%w', a.work_date) AS INTEGER) IN (0, 6) THEN 1 ELSE 0 END AS is_weekend,
-                    CASE WHEN h.holiday_date IS NOT NULL THEN 1 ELSE 0 END AS is_holiday
-                FROM attendance a
-                JOIN employees e ON e.employee_id = a.employee_id
-                JOIN departments d ON d.department_id = e.department_id
-                LEFT JOIN holidays h ON h.holiday_date = a.work_date;
-                """
-            )
-        conn.execute(
-            """
-            CREATE VIEW v_leave_requests AS
-            SELECT
-                lr.request_id,
-                lr.employee_id,
-                e.full_name,
-                e.department_id,
-                d.name AS department_name,
-                lr.leave_type,
-                lr.from_date,
-                lr.to_date,
-                substr(lr.from_date, 1, 7) AS period,
-                CAST(julianday(lr.to_date) - julianday(lr.from_date) + 1 AS INTEGER) AS leave_days,
-                lr.reason,
-                lr.status,
-                lr.requires_executive_approval,
-                lr.reviewed_by,
-                lr.reviewed_at,
-                lr.decision_note,
-                lr.created_at
-            FROM leave_requests lr
-            JOIN employees e ON e.employee_id = lr.employee_id
-            JOIN departments d ON d.department_id = e.department_id;
             """
         )
         if _sqlite_table_exists(conn, "anomalies"):
@@ -415,6 +355,10 @@ def _ensure_sqlite_rbac_schema(conn: Any) -> Dict[str, Any]:
     changes.extend(face_changes.get("changes", []))
     sb_changes = ensure_supabase_auth_schema(conn)
     changes.extend(sb_changes.get("changes", []))
+    ev_changes = ensure_attendance_evidence_schema(conn)
+    changes.extend(ev_changes.get("changes", []))
+    hl_changes = ensure_hourly_leave_schema(conn)
+    changes.extend(hl_changes.get("changes", []))
     return {"engine": "sqlite", "changes": changes}
 
 
@@ -823,35 +767,6 @@ def _ensure_postgres_rbac_schema(conn: Any) -> Dict[str, Any]:
         $$
         """
     )
-    conn.execute(
-        """
-        CREATE OR REPLACE VIEW public.v_leave_requests AS
-        SELECT
-            lr.request_id,
-            lr.employee_id,
-            e.full_name,
-            e.department_id,
-            d.name AS department_name,
-            lr.leave_type,
-            lr.from_date,
-            lr.to_date,
-            TO_CHAR(lr.from_date, 'YYYY-MM') AS period,
-            (lr.to_date - lr.from_date + 1)::INTEGER AS leave_days,
-            lr.reason,
-            lr.status,
-            lr.reviewed_by,
-            reviewer.full_name AS reviewer_name,
-            lr.reviewed_at,
-            lr.decision_note,
-            lr.created_at,
-            lr.requires_executive_approval
-        FROM public.leave_requests lr
-        JOIN public.employees e ON e.employee_id = lr.employee_id
-        JOIN public.departments d ON d.department_id = e.department_id
-        LEFT JOIN public.employees reviewer ON reviewer.employee_id = lr.reviewed_by
-        """
-    )
-    conn.execute("ALTER VIEW public.v_leave_requests SET (security_invoker = true)")
     rag_pg = ensure_rag_phase2_schema(conn)
     changes.extend(rag_pg.get("changes", []))
     p3_pg = ensure_ai_phase3_schema(conn)
@@ -862,8 +777,12 @@ def _ensure_postgres_rbac_schema(conn: Any) -> Dict[str, Any]:
     changes.extend(face_pg.get("changes", []))
     sb_pg = ensure_supabase_auth_schema(conn)
     changes.extend(sb_pg.get("changes", []))
+    ev_pg = ensure_attendance_evidence_schema(conn)
+    changes.extend(ev_pg.get("changes", []))
+    hl_pg = ensure_hourly_leave_schema(conn)
+    changes.extend(hl_pg.get("changes", []))
     changes.append(
-        "ensured requires_executive_approval, query_audit_log extensions, system_settings (RLS), revoked_tokens (RLS), ai_conversations/ai_messages (RLS), notifications (indexes + owner-only RLS), face/kiosk device sessions & nullable kiosk_user_id, v_leave_requests on PostgreSQL"
+        "ensured requires_executive_approval, query_audit_log extensions, system_settings (RLS), revoked_tokens (RLS), ai_conversations/ai_messages (RLS), notifications (indexes + owner-only RLS), face/kiosk device sessions & nullable kiosk_user_id, hourly leave schema & views on PostgreSQL"
     )
     return {"engine": "postgresql", "changes": changes}
 
@@ -1805,6 +1724,711 @@ def ensure_supabase_auth_schema(conn: Any) -> Dict[str, Any]:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_account_invitations_user ON account_invitations(user_id, created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_account_invitations_status ON account_invitations(invitation_status, expires_at)")
     changes.append("ensured sqlite users auth columns and account_invitations table")
+    return {"engine": "sqlite", "changes": changes}
+
+
+def ensure_attendance_evidence_schema(conn: Any) -> Dict[str, Any]:
+    """Non-destructively create Attendance Evidence & Review (Phase 1) tables & indexes (SQLite & Supabase PG).
+
+    - Zero modifications to existing `attendance` or `anomalies` constraints/data.
+    - Enables RLS & revokes anon/authenticated on Supabase PostgreSQL.
+    """
+    changes: List[str] = []
+    if is_postgres_connection(conn):
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.attendance_evidence (
+                evidence_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                attendance_id BIGINT NOT NULL REFERENCES public.attendance(id)
+                    ON UPDATE CASCADE ON DELETE RESTRICT,
+                employee_id TEXT NOT NULL REFERENCES public.employees(employee_id)
+                    ON UPDATE CASCADE ON DELETE RESTRICT,
+                event_type TEXT NOT NULL CHECK (event_type IN ('check_in', 'check_out')),
+                evidence_type TEXT NOT NULL DEFAULT 'face_snapshot'
+                    CHECK (evidence_type IN ('face_snapshot', 'liveness_keyframe', 'manual_verification')),
+                storage_bucket TEXT NOT NULL DEFAULT 'attendance-evidence',
+                storage_object_path TEXT NULL,
+                mime_type TEXT NULL,
+                file_size_bytes INTEGER NULL CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),
+                sha256_checksum TEXT NULL,
+                trigger_reason TEXT NOT NULL DEFAULT 'policy_required',
+                upload_status TEXT NOT NULL DEFAULT 'uploaded'
+                    CHECK (upload_status IN ('uploaded', 'failed', 'expired', 'deleted')),
+                upload_error TEXT NULL,
+                consent_verified BOOLEAN NOT NULL DEFAULT TRUE,
+                captured_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                expires_at TIMESTAMPTZ NOT NULL,
+                deleted_at TIMESTAMPTZ NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.anomaly_review_states (
+                anomaly_id BIGINT PRIMARY KEY REFERENCES public.anomalies(anomaly_id)
+                    ON UPDATE CASCADE ON DELETE CASCADE,
+                attendance_id BIGINT NULL REFERENCES public.attendance(id)
+                    ON UPDATE CASCADE ON DELETE SET NULL,
+                workflow_status TEXT NOT NULL DEFAULT 'PENDING_REVIEW'
+                    CHECK (workflow_status IN (
+                        'PENDING_REVIEW',
+                        'IN_REVIEW',
+                        'WAITING_EMPLOYEE',
+                        'RESOLVED_VALID',
+                        'RESOLVED_INVALID',
+                        'NEEDS_FOLLOW_UP'
+                    )),
+                assigned_reviewer_user_id TEXT NULL REFERENCES public.users(user_id)
+                    ON UPDATE CASCADE ON DELETE SET NULL,
+                conclusion_reason TEXT NULL,
+                internal_note TEXT NULL,
+                explanation_requested_at TIMESTAMPTZ NULL,
+                explanation_requested_by TEXT NULL REFERENCES public.users(user_id)
+                    ON UPDATE CASCADE ON DELETE SET NULL,
+                explanation_request_note TEXT NULL,
+                employee_explanation TEXT NULL,
+                employee_explained_at TIMESTAMPTZ NULL,
+                updated_by_user_id TEXT NULL REFERENCES public.users(user_id)
+                    ON UPDATE CASCADE ON DELETE SET NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.attendance_review_audit_logs (
+                audit_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                actor_user_id TEXT NOT NULL REFERENCES public.users(user_id)
+                    ON UPDATE CASCADE ON DELETE RESTRICT,
+                actor_role TEXT NOT NULL,
+                action TEXT NOT NULL,
+                anomaly_id BIGINT NULL REFERENCES public.anomalies(anomaly_id)
+                    ON UPDATE CASCADE ON DELETE SET NULL,
+                attendance_id BIGINT NULL REFERENCES public.attendance(id)
+                    ON UPDATE CASCADE ON DELETE SET NULL,
+                evidence_id BIGINT NULL REFERENCES public.attendance_evidence(evidence_id)
+                    ON UPDATE CASCADE ON DELETE SET NULL,
+                previous_status TEXT NULL,
+                new_status TEXT NULL,
+                note TEXT NULL,
+                metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                ip_address TEXT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_attendance_evidence_att ON public.attendance_evidence(attendance_id, created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_attendance_evidence_emp ON public.attendance_evidence(employee_id, captured_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_attendance_evidence_retention ON public.attendance_evidence(upload_status, expires_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_anomaly_review_states_status ON public.anomaly_review_states(workflow_status, updated_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_anomaly_review_states_reviewer ON public.anomaly_review_states(assigned_reviewer_user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_att_review_audit_created ON public.attendance_review_audit_logs(created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_att_review_audit_anomaly ON public.attendance_review_audit_logs(anomaly_id, created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_att_review_audit_attendance ON public.attendance_review_audit_logs(attendance_id, created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_att_review_audit_evidence ON public.attendance_review_audit_logs(evidence_id, created_at DESC)")
+        conn.execute("ALTER TABLE public.attendance_evidence ENABLE ROW LEVEL SECURITY")
+        conn.execute("ALTER TABLE public.anomaly_review_states ENABLE ROW LEVEL SECURITY")
+        conn.execute("ALTER TABLE public.attendance_review_audit_logs ENABLE ROW LEVEL SECURITY")
+        conn.execute(
+            """
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                    REVOKE ALL ON TABLE
+                        public.attendance_evidence,
+                        public.anomaly_review_states,
+                        public.attendance_review_audit_logs
+                    FROM anon;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                    REVOKE ALL ON TABLE
+                        public.attendance_evidence,
+                        public.anomaly_review_states,
+                        public.attendance_review_audit_logs
+                    FROM authenticated;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+                    GRANT ALL ON TABLE
+                        public.attendance_evidence,
+                        public.anomaly_review_states,
+                        public.attendance_review_audit_logs
+                    TO service_role;
+                    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
+                END IF;
+            END;
+            $$
+            """
+        )
+        changes.append("ensured public.attendance_evidence, anomaly_review_states & attendance_review_audit_logs (RLS + least privilege)")
+        return {"engine": "postgresql", "changes": changes}
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS attendance_evidence (
+            evidence_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attendance_id INTEGER NOT NULL,
+            employee_id TEXT NOT NULL,
+            event_type TEXT NOT NULL CHECK (event_type IN ('check_in', 'check_out')),
+            evidence_type TEXT NOT NULL DEFAULT 'face_snapshot' CHECK (evidence_type IN ('face_snapshot', 'liveness_keyframe', 'manual_verification')),
+            storage_bucket TEXT NOT NULL DEFAULT 'attendance-evidence',
+            storage_object_path TEXT NULL,
+            mime_type TEXT NULL,
+            file_size_bytes INTEGER NULL CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),
+            sha256_checksum TEXT NULL,
+            trigger_reason TEXT NOT NULL DEFAULT 'policy_required',
+            upload_status TEXT NOT NULL DEFAULT 'uploaded' CHECK (upload_status IN ('uploaded', 'failed', 'expired', 'deleted')),
+            upload_error TEXT NULL,
+            consent_verified INTEGER NOT NULL DEFAULT 1 CHECK (consent_verified IN (0, 1)),
+            captured_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+            expires_at TEXT NOT NULL,
+            deleted_at TEXT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+            FOREIGN KEY (attendance_id) REFERENCES attendance(id) ON UPDATE CASCADE ON DELETE RESTRICT,
+            FOREIGN KEY (employee_id) REFERENCES employees(employee_id) ON UPDATE CASCADE ON DELETE RESTRICT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS anomaly_review_states (
+            anomaly_id INTEGER PRIMARY KEY,
+            attendance_id INTEGER NULL,
+            workflow_status TEXT NOT NULL DEFAULT 'PENDING_REVIEW' CHECK (
+                workflow_status IN (
+                    'PENDING_REVIEW',
+                    'IN_REVIEW',
+                    'WAITING_EMPLOYEE',
+                    'RESOLVED_VALID',
+                    'RESOLVED_INVALID',
+                    'NEEDS_FOLLOW_UP'
+                )
+            ),
+            assigned_reviewer_user_id TEXT NULL,
+            conclusion_reason TEXT NULL,
+            internal_note TEXT NULL,
+            explanation_requested_at TEXT NULL,
+            explanation_requested_by TEXT NULL,
+            explanation_request_note TEXT NULL,
+            employee_explanation TEXT NULL,
+            employee_explained_at TEXT NULL,
+            updated_by_user_id TEXT NULL,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+            FOREIGN KEY (anomaly_id) REFERENCES anomalies(anomaly_id) ON UPDATE CASCADE ON DELETE CASCADE,
+            FOREIGN KEY (attendance_id) REFERENCES attendance(id) ON UPDATE CASCADE ON DELETE SET NULL,
+            FOREIGN KEY (assigned_reviewer_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL,
+            FOREIGN KEY (explanation_requested_by) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL,
+            FOREIGN KEY (updated_by_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS attendance_review_audit_logs (
+            audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor_user_id TEXT NOT NULL,
+            actor_role TEXT NOT NULL,
+            action TEXT NOT NULL,
+            anomaly_id INTEGER NULL,
+            attendance_id INTEGER NULL,
+            evidence_id INTEGER NULL,
+            previous_status TEXT NULL,
+            new_status TEXT NULL,
+            note TEXT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            ip_address TEXT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+            FOREIGN KEY (actor_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE RESTRICT,
+            FOREIGN KEY (anomaly_id) REFERENCES anomalies(anomaly_id) ON UPDATE CASCADE ON DELETE SET NULL,
+            FOREIGN KEY (attendance_id) REFERENCES attendance(id) ON UPDATE CASCADE ON DELETE SET NULL,
+            FOREIGN KEY (evidence_id) REFERENCES attendance_evidence(evidence_id) ON UPDATE CASCADE ON DELETE SET NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_attendance_evidence_att ON attendance_evidence(attendance_id, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_attendance_evidence_emp ON attendance_evidence(employee_id, captured_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_attendance_evidence_retention ON attendance_evidence(upload_status, expires_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_anomaly_review_states_status ON anomaly_review_states(workflow_status, updated_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_att_review_audit_created ON attendance_review_audit_logs(created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_att_review_audit_anomaly ON attendance_review_audit_logs(anomaly_id, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_att_review_audit_evidence ON attendance_review_audit_logs(evidence_id, created_at DESC)")
+    changes.append("ensured sqlite attendance_evidence, anomaly_review_states & attendance_review_audit_logs")
+    return {"engine": "sqlite", "changes": changes}
+
+
+def ensure_hourly_leave_schema(conn: Any) -> Dict[str, Any]:
+    """Non-destructively align `leave_requests`, `v_leave_requests`, and `v_attendance_daily` for Hourly Leave.
+
+    - Zero modifications to existing full-day leave requests or attendance records.
+    - Existing rows automatically retain `leave_unit = 'full_day'`.
+    - Idempotent on both Supabase PostgreSQL and SQLite.
+    """
+    changes: List[str] = []
+    if is_postgres_connection(conn):
+        conn.execute(
+            """
+            ALTER TABLE public.leave_requests
+                ADD COLUMN IF NOT EXISTS leave_unit TEXT NOT NULL DEFAULT 'full_day',
+                ADD COLUMN IF NOT EXISTS start_time TEXT NULL,
+                ADD COLUMN IF NOT EXISTS end_time TEXT NULL,
+                ADD COLUMN IF NOT EXISTS leave_hours NUMERIC(5, 2) NULL,
+                ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            """
+        )
+        conn.execute(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint WHERE conname = 'leave_requests_leave_unit_check'
+                ) THEN
+                    ALTER TABLE public.leave_requests
+                        ADD CONSTRAINT leave_requests_leave_unit_check
+                        CHECK (leave_unit IN ('full_day', 'hourly'));
+                END IF;
+
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint WHERE conname = 'leave_requests_hourly_fields_check'
+                ) THEN
+                    ALTER TABLE public.leave_requests
+                        ADD CONSTRAINT leave_requests_hourly_fields_check
+                        CHECK (
+                            (leave_unit = 'full_day' AND start_time IS NULL AND end_time IS NULL AND leave_hours IS NULL)
+                            OR
+                            (
+                                leave_unit = 'hourly'
+                                AND from_date = to_date
+                                AND start_time IS NOT NULL
+                                AND end_time IS NOT NULL
+                                AND start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+                                AND end_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+                                AND end_time > start_time
+                                AND leave_hours IS NOT NULL
+                                AND leave_hours > 0
+                                AND leave_hours <= 8.0
+                            )
+                        );
+                END IF;
+
+                IF EXISTS (
+                    SELECT 1 FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'public' AND p.proname = 'set_updated_at' AND p.prokind = 'f'
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM pg_trigger WHERE tgname = 'trg_leave_requests_updated_at'
+                ) THEN
+                    CREATE TRIGGER trg_leave_requests_updated_at
+                        BEFORE UPDATE ON public.leave_requests
+                        FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+                END IF;
+            END;
+            $$
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_leave_requests_emp_unit_status_dates
+                ON public.leave_requests (employee_id, leave_unit, status, from_date, to_date)
+            """
+        )
+
+        # Check whether v_leave_requests already has the upgraded schema (NUMERIC leave_days + leave_hours)
+        has_upgraded_view = conn.execute(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'v_leave_requests'
+              AND column_name = 'leave_hours'
+            """
+        ).fetchone()
+        if not has_upgraded_view:
+            conn.execute("DROP VIEW IF EXISTS public.v_leave_requests")
+            changes.append("dropped legacy public.v_leave_requests before atomic upgrade")
+
+        conn.execute(
+            """
+            CREATE OR REPLACE VIEW public.v_leave_requests
+            WITH (security_invoker = true) AS
+            SELECT
+                lr.request_id,
+                lr.employee_id,
+                e.full_name,
+                e.department_id,
+                d.name AS department_name,
+                lr.leave_type,
+                lr.from_date,
+                lr.to_date,
+                TO_CHAR(lr.from_date, 'YYYY-MM') AS period,
+                CASE
+                    WHEN lr.leave_unit = 'hourly' AND lr.leave_hours IS NOT NULL
+                        THEN ROUND(lr.leave_hours / 8.0, 4)
+                    ELSE ((lr.to_date - lr.from_date) + 1)::NUMERIC(8, 4)
+                END AS leave_days,
+                lr.reason,
+                lr.status,
+                lr.reviewed_by,
+                reviewer.full_name AS reviewer_name,
+                lr.reviewed_at,
+                lr.decision_note,
+                lr.created_at,
+                lr.requires_executive_approval,
+                lr.leave_unit,
+                lr.start_time,
+                lr.end_time,
+                lr.leave_hours,
+                lr.updated_at
+            FROM public.leave_requests lr
+            JOIN public.employees e ON e.employee_id = lr.employee_id
+            JOIN public.departments d ON d.department_id = e.department_id
+            LEFT JOIN public.employees reviewer ON reviewer.employee_id = lr.reviewed_by
+            """
+        )
+        conn.execute(
+            """
+            CREATE OR REPLACE VIEW public.v_attendance_daily
+            WITH (security_invoker = true) AS
+            SELECT
+                a.id,
+                a.employee_id,
+                e.full_name,
+                e.department_id,
+                d.name AS department_name,
+                a.work_date,
+                TO_CHAR(a.work_date, 'YYYY-MM') AS period,
+                a.check_in,
+                a.check_out,
+                a.status,
+                a.source,
+                CASE
+                    WHEN a.status = 'present'
+                     AND a.check_in IS NOT NULL
+                     AND (EXTRACT(EPOCH FROM (a.check_in - (a.work_date::timestamp + GREATEST(
+                             COALESCE(pol.work_start, TIME '08:30'),
+                             COALESCE(hl_start.effective_start, COALESCE(pol.work_start, TIME '08:30'))
+                         ))))::numeric / 60.0)
+                         > COALESCE(pol.grace_late_minutes, 5)
+                    THEN ROUND(
+                        EXTRACT(EPOCH FROM (a.check_in - (a.work_date::timestamp + GREATEST(
+                            COALESCE(pol.work_start, TIME '08:30'),
+                            COALESCE(hl_start.effective_start, COALESCE(pol.work_start, TIME '08:30'))
+                        ))))::numeric / 60.0
+                    )::INTEGER
+                    ELSE 0
+                END AS late_minutes,
+                CASE
+                    WHEN a.status = 'present'
+                     AND a.check_in IS NOT NULL
+                     AND (EXTRACT(EPOCH FROM (a.check_in - (a.work_date::timestamp + GREATEST(
+                             COALESCE(pol.work_start, TIME '08:30'),
+                             COALESCE(hl_start.effective_start, COALESCE(pol.work_start, TIME '08:30'))
+                         ))))::numeric / 60.0)
+                         > COALESCE(pol.grace_late_minutes, 5)
+                    THEN 1 ELSE 0
+                END AS is_late,
+                CASE
+                    WHEN a.status = 'present' AND a.check_in IS NOT NULL AND a.check_out IS NOT NULL
+                    THEN ROUND(GREATEST(
+                        0.0::numeric,
+                        (EXTRACT(EPOCH FROM (a.check_out - a.check_in))::numeric / 3600.0)
+                        - CASE
+                            WHEN (EXTRACT(EPOCH FROM (a.check_out - a.check_in))::numeric / 3600.0) > 5.0
+                            THEN (COALESCE(pol.break_minutes, 60)::numeric / 60.0)
+                            ELSE 0.0::numeric
+                          END
+                        - COALESCE(hl_overlap.overlap_leave_hours, 0.0::numeric)
+                    ), 2)
+                    ELSE 0.0::numeric
+                END AS work_hours,
+                CASE WHEN EXTRACT(ISODOW FROM a.work_date) IN (6, 7) THEN 1 ELSE 0 END AS is_weekend,
+                CASE WHEN h.holiday_date IS NOT NULL THEN 1 ELSE 0 END AS is_holiday
+            FROM public.attendance a
+            JOIN public.employees e ON e.employee_id = a.employee_id
+            JOIN public.departments d ON d.department_id = e.department_id
+            LEFT JOIN public.holidays h ON h.holiday_date = a.work_date
+            LEFT JOIN LATERAL (
+                SELECT
+                    ap.work_start,
+                    ap.grace_late_minutes,
+                    ap.break_minutes
+                FROM public.attendance_policies ap
+                WHERE ap.is_active = TRUE
+                  AND (ap.department_id = e.department_id OR ap.department_id IS NULL)
+                  AND ap.effective_from <= a.work_date
+                  AND (ap.effective_to IS NULL OR ap.effective_to >= a.work_date)
+                ORDER BY (ap.department_id IS NOT NULL) DESC, ap.effective_from DESC, ap.policy_id DESC
+                LIMIT 1
+            ) pol ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT CASE
+                    WHEN MAX(lr.end_time::time) >= TIME '12:00' AND MAX(lr.end_time::time) < TIME '13:00'
+                        THEN TIME '13:00'
+                    ELSE MAX(lr.end_time::time)
+                END AS effective_start
+                FROM public.leave_requests lr
+                WHERE lr.employee_id = a.employee_id
+                  AND lr.status = 'approved'
+                  AND lr.leave_unit = 'hourly'
+                  AND lr.from_date = a.work_date
+                  AND lr.start_time IS NOT NULL
+                  AND lr.end_time IS NOT NULL
+                  AND lr.start_time::time <= COALESCE(pol.work_start, TIME '08:30')
+            ) hl_start ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT COALESCE(SUM(
+                    GREATEST(
+                        0.0::numeric,
+                        (
+                            EXTRACT(EPOCH FROM (
+                                LEAST(a.check_out, a.work_date::timestamp + lr.end_time::time)
+                                - GREATEST(a.check_in, a.work_date::timestamp + lr.start_time::time)
+                            ))::numeric
+                            - CASE
+                                WHEN (EXTRACT(EPOCH FROM (a.check_out - a.check_in))::numeric / 3600.0) > 5.0
+                                THEN GREATEST(
+                                    0.0::numeric,
+                                    EXTRACT(EPOCH FROM (
+                                        LEAST(
+                                            LEAST(a.check_out, a.work_date::timestamp + lr.end_time::time),
+                                            a.work_date::timestamp + TIME '13:00'
+                                        )
+                                        - GREATEST(
+                                            GREATEST(a.check_in, a.work_date::timestamp + lr.start_time::time),
+                                            a.work_date::timestamp + TIME '12:00'
+                                        )
+                                    ))::numeric
+                                )
+                                ELSE 0.0::numeric
+                              END
+                        ) / 3600.0
+                    )
+                ), 0.0::numeric) AS overlap_leave_hours
+                FROM public.leave_requests lr
+                WHERE lr.employee_id = a.employee_id
+                  AND lr.status = 'approved'
+                  AND lr.leave_unit = 'hourly'
+                  AND lr.from_date = a.work_date
+                  AND lr.start_time IS NOT NULL
+                  AND lr.end_time IS NOT NULL
+                  AND a.check_in IS NOT NULL
+                  AND a.check_out IS NOT NULL
+            ) hl_overlap ON TRUE
+            """
+        )
+        conn.execute(
+            """
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                    REVOKE ALL ON public.v_leave_requests, public.v_attendance_daily FROM anon;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                    REVOKE ALL ON public.v_leave_requests, public.v_attendance_daily FROM authenticated;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+                    GRANT SELECT ON public.v_leave_requests, public.v_attendance_daily TO service_role;
+                END IF;
+            END;
+            $$
+            """
+        )
+        changes.append("ensured public.leave_requests hourly columns, v_leave_requests & v_attendance_daily")
+        return {"engine": "postgresql", "changes": changes}
+
+    # SQLite non-destructive alignment
+    if _sqlite_table_exists(conn, "leave_requests"):
+        lr_cols = _sqlite_column_names(conn, "leave_requests")
+        for col, stmt in [
+            ("leave_unit", "ALTER TABLE leave_requests ADD COLUMN leave_unit TEXT NOT NULL DEFAULT 'full_day'"),
+            ("start_time", "ALTER TABLE leave_requests ADD COLUMN start_time TEXT NULL"),
+            ("end_time", "ALTER TABLE leave_requests ADD COLUMN end_time TEXT NULL"),
+            ("leave_hours", "ALTER TABLE leave_requests ADD COLUMN leave_hours REAL NULL"),
+            ("updated_at", "ALTER TABLE leave_requests ADD COLUMN updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))"),
+        ]:
+            if col not in lr_cols:
+                conn.execute(stmt)
+                changes.append(f"added leave_requests.{col}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_leave_requests_emp_unit_status_dates ON leave_requests(employee_id, leave_unit, status, from_date, to_date)"
+        )
+        conn.execute("DROP VIEW IF EXISTS v_leave_requests")
+        conn.execute(
+            """
+            CREATE VIEW v_leave_requests AS
+            SELECT
+                lr.request_id,
+                lr.employee_id,
+                e.full_name,
+                e.department_id,
+                d.name AS department_name,
+                lr.leave_type,
+                lr.from_date,
+                lr.to_date,
+                substr(lr.from_date, 1, 7) AS period,
+                CASE
+                    WHEN lr.leave_unit = 'hourly' AND lr.leave_hours IS NOT NULL
+                        THEN ROUND(lr.leave_hours / 8.0, 4)
+                    ELSE ROUND(julianday(lr.to_date) - julianday(lr.from_date) + 1.0, 4)
+                END AS leave_days,
+                lr.reason,
+                lr.status,
+                lr.requires_executive_approval,
+                lr.reviewed_by,
+                reviewer.full_name AS reviewer_name,
+                lr.reviewed_at,
+                lr.decision_note,
+                lr.created_at,
+                lr.leave_unit,
+                lr.start_time,
+                lr.end_time,
+                lr.leave_hours,
+                lr.updated_at
+            FROM leave_requests lr
+            JOIN employees e ON e.employee_id = lr.employee_id
+            JOIN departments d ON d.department_id = e.department_id
+            LEFT JOIN employees reviewer ON reviewer.employee_id = lr.reviewed_by
+            """
+        )
+        if _sqlite_table_exists(conn, "attendance") and _sqlite_table_exists(conn, "holidays"):
+            conn.execute("DROP VIEW IF EXISTS v_attendance_daily")
+            conn.execute(
+                """
+                CREATE VIEW v_attendance_daily AS
+                SELECT
+                    a.id,
+                    a.employee_id,
+                    e.full_name,
+                    e.department_id,
+                    d.name AS department_name,
+                    a.work_date,
+                    substr(a.work_date, 1, 7) AS period,
+                    a.check_in,
+                    a.check_out,
+                    a.status,
+                    a.source,
+                    CASE
+                        WHEN a.status = 'present'
+                             AND a.check_in IS NOT NULL
+                             AND (julianday(a.check_in) - julianday(a.work_date || ' ' || COALESCE(
+                                 (
+                                     SELECT CASE
+                                         WHEN MAX(lr.end_time) >= '12:00' AND MAX(lr.end_time) < '13:00' THEN '13:00'
+                                         ELSE MAX(lr.end_time)
+                                     END
+                                     FROM leave_requests lr
+                                     WHERE lr.employee_id = a.employee_id
+                                       AND lr.status = 'approved'
+                                       AND lr.leave_unit = 'hourly'
+                                       AND lr.from_date = a.work_date
+                                       AND lr.start_time IS NOT NULL
+                                       AND lr.end_time IS NOT NULL
+                                       AND lr.start_time <= '08:30'
+                                 ),
+                                 '08:30'
+                             ) || ':00')) * 1440.0 > 5.0
+                        THEN CAST(ROUND((julianday(a.check_in) - julianday(a.work_date || ' ' || COALESCE(
+                                 (
+                                     SELECT CASE
+                                         WHEN MAX(lr.end_time) >= '12:00' AND MAX(lr.end_time) < '13:00' THEN '13:00'
+                                         ELSE MAX(lr.end_time)
+                                     END
+                                     FROM leave_requests lr
+                                     WHERE lr.employee_id = a.employee_id
+                                       AND lr.status = 'approved'
+                                       AND lr.leave_unit = 'hourly'
+                                       AND lr.from_date = a.work_date
+                                       AND lr.start_time IS NOT NULL
+                                       AND lr.end_time IS NOT NULL
+                                       AND lr.start_time <= '08:30'
+                                 ),
+                                 '08:30'
+                             ) || ':00')) * 1440.0) AS INTEGER)
+                        ELSE 0
+                    END AS late_minutes,
+                    CASE
+                        WHEN a.status = 'present'
+                             AND a.check_in IS NOT NULL
+                             AND (julianday(a.check_in) - julianday(a.work_date || ' ' || COALESCE(
+                                 (
+                                     SELECT CASE
+                                         WHEN MAX(lr.end_time) >= '12:00' AND MAX(lr.end_time) < '13:00' THEN '13:00'
+                                         ELSE MAX(lr.end_time)
+                                     END
+                                     FROM leave_requests lr
+                                     WHERE lr.employee_id = a.employee_id
+                                       AND lr.status = 'approved'
+                                       AND lr.leave_unit = 'hourly'
+                                       AND lr.from_date = a.work_date
+                                       AND lr.start_time IS NOT NULL
+                                       AND lr.end_time IS NOT NULL
+                                       AND lr.start_time <= '08:30'
+                                 ),
+                                 '08:30'
+                             ) || ':00')) * 1440.0 > 5.0
+                        THEN 1 ELSE 0
+                    END AS is_late,
+                    CASE
+                        WHEN a.status = 'present' AND a.check_in IS NOT NULL AND a.check_out IS NOT NULL THEN
+                            ROUND(
+                                MAX(
+                                    0.0,
+                                    (julianday(a.check_out) - julianday(a.check_in)) * 24.0
+                                    - CASE
+                                        WHEN (julianday(a.check_out) - julianday(a.check_in)) * 24.0 > 5.0 THEN 1.0
+                                        ELSE 0.0
+                                      END
+                                    - COALESCE(
+                                        (
+                                            SELECT SUM(
+                                                MAX(
+                                                    0.0,
+                                                    (
+                                                        MIN(julianday(a.check_out), julianday(a.work_date || ' ' || lr.end_time || ':00'))
+                                                        - MAX(julianday(a.check_in), julianday(a.work_date || ' ' || lr.start_time || ':00'))
+                                                    ) * 24.0
+                                                    - CASE
+                                                        WHEN (julianday(a.check_out) - julianday(a.check_in)) * 24.0 > 5.0 THEN
+                                                            MAX(
+                                                                0.0,
+                                                                (
+                                                                    MIN(
+                                                                        MIN(julianday(a.check_out), julianday(a.work_date || ' ' || lr.end_time || ':00')),
+                                                                        julianday(a.work_date || ' 13:00:00')
+                                                                    )
+                                                                    - MAX(
+                                                                        MAX(julianday(a.check_in), julianday(a.work_date || ' ' || lr.start_time || ':00')),
+                                                                        julianday(a.work_date || ' 12:00:00')
+                                                                    )
+                                                                ) * 24.0
+                                                            )
+                                                        ELSE 0.0
+                                                      END
+                                                )
+                                            )
+                                            FROM leave_requests lr
+                                            WHERE lr.employee_id = a.employee_id
+                                              AND lr.status = 'approved'
+                                              AND lr.leave_unit = 'hourly'
+                                              AND lr.from_date = a.work_date
+                                              AND lr.start_time IS NOT NULL
+                                              AND lr.end_time IS NOT NULL
+                                        ),
+                                        0.0
+                                    )
+                                ),
+                                2
+                            )
+                        ELSE 0.0
+                    END AS work_hours,
+                    CASE WHEN CAST(strftime('%w', a.work_date) AS INTEGER) IN (0, 6) THEN 1 ELSE 0 END AS is_weekend,
+                    CASE WHEN h.holiday_date IS NOT NULL THEN 1 ELSE 0 END AS is_holiday
+                FROM attendance a
+                JOIN employees e ON e.employee_id = a.employee_id
+                JOIN departments d ON d.department_id = e.department_id
+                LEFT JOIN holidays h ON h.holiday_date = a.work_date
+                """
+            )
+        changes.append("ensured sqlite leave_requests hourly columns, v_leave_requests & v_attendance_daily")
+
     return {"engine": "sqlite", "changes": changes}
 
 

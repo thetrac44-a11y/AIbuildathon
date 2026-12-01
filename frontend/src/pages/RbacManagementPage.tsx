@@ -5,6 +5,8 @@ import { apiFetch, ApiError } from '../lib/api';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+import { Alert, Card, PageHeader } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
 
 interface RoleItem {
   role_id: number;
@@ -95,35 +97,28 @@ export const RbacManagementPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-brand-navy/10 text-brand-navy flex items-center justify-center">
-            <KeyRound className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">Quản lý Vai trò &amp; Ma trận Phân quyền RBAC</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Cấu hình quyền chi tiết cho 5 vai trò doanh nghiệp. Thay đổi được kiểm tra bảo mật ở Backend và áp dụng ngay lập tức.
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          disabled={saving || !activeRole}
-          onClick={handleSave}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-blue text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50"
-        >
-          <Save className="w-4 h-4" />
-          {saving ? 'Đang lưu...' : 'Lưu ma trận quyền'}
-        </button>
-      </div>
+      <PageHeader
+        title="Quản lý Vai trò & Ma trận Phân quyền RBAC"
+        subtitle="Cấu hình quyền chi tiết cho 5 vai trò doanh nghiệp. Thay đổi được kiểm tra bảo mật ở Backend và áp dụng ngay lập tức."
+        actions={
+          <Button
+            variant="primary"
+            size="md"
+            disabled={!activeRole}
+            isLoading={saving}
+            onClick={handleSave}
+            leftIcon={<Save className="w-4 h-4" />}
+          >
+            {saving ? 'Đang lưu...' : 'Lưu ma trận quyền'}
+          </Button>
+        }
+      />
 
-      <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-2.5 flex items-center gap-2.5 text-xs text-amber-900">
-        <ShieldAlert className="w-4 h-4 text-brand-amber shrink-0" />
-        <span>
-          Nguyên tắc bảo vệ: Không thể gỡ các quyền quản trị cốt lõi (<code>role.manage</code>, <code>account.manage</code>, <code>system.dashboard</code>) khỏi vai trò <strong>admin</strong> để chống tự khóa hệ thống.
-        </span>
-      </div>
+      <Alert variant="warning">
+        Nguyên tắc bảo vệ: Không thể gỡ các quyền quản trị cốt lõi (<code>role.manage</code>,{' '}
+        <code>account.manage</code>, <code>system.dashboard</code>) khỏi vai trò <strong>admin</strong>{' '}
+        để chống tự khóa hệ thống.
+      </Alert>
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-5">
         <div className="space-y-2">

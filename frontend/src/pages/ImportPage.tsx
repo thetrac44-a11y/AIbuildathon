@@ -26,6 +26,7 @@ import { StatusBadge } from '../components/ui/StatusBadge';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+import { Button, Card, PageHeader } from '../components/ui';
 
 type ImportDataType = 'attendance' | 'employees' | 'leave_requests';
 
@@ -791,28 +792,25 @@ export const ImportPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
-      {/* Step 1 & 2: Choose data type + download template + upload */}
-      <div className="rounded-card border border-brand-border bg-white p-6 shadow-sm space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">
-              Nhập dữ liệu từ Excel / CSV (Staging, Cảnh báo Nghiệp vụ &amp; Rollback)
-            </h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Hệ thống tách bạch lỗi cấu trúc (chặn nhập), cảnh báo nghiệp vụ (thiếu giờ ra, chấm công cuối tuần chưa có OT) và bảo vệ ngày tương lai trước khi ghi CSDL.
-            </p>
-          </div>
-          <button
-            type="button"
+    <div className="space-y-5">
+      <PageHeader
+        icon={<FileSpreadsheet className="w-5 h-5" />}
+        title="Nhập dữ liệu từ Excel / CSV (Staging, Cảnh báo Nghiệp vụ & Rollback)"
+        description="Hệ thống tách bạch lỗi cấu trúc (chặn nhập), cảnh báo nghiệp vụ (thiếu giờ ra, chấm công cuối tuần chưa có OT) và bảo vệ ngày tương lai trước khi ghi CSDL."
+        actions={
+          <Button
+            variant="secondary"
+            size="md"
             onClick={handleDownloadTemplate}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-brand-border bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            leftIcon={<Download className="w-4 h-4 text-brand-blue" />}
           >
-            <Download className="w-4 h-4 text-brand-teal" />
             Tải file mẫu (.xlsx)
-          </button>
-        </div>
+          </Button>
+        }
+      />
 
+      {/* Step 1 & 2: Choose data type + upload */}
+      <Card padding="md" className="space-y-4">
         {/* Data type selection */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {(Object.keys(DATA_TYPE_META) as ImportDataType[]).map((key) => {
@@ -826,10 +824,10 @@ export const ImportPage: React.FC = () => {
                   setPreview(null);
                   setLastResult(null);
                 }}
-                className={`text-left p-3.5 rounded-xl border transition-all ${
+                className={`text-left p-3.5 rounded-card border transition-all ${
                   active
                     ? 'border-brand-blue bg-blue-50/50 ring-2 ring-brand-blue/15'
-                    : 'border-brand-border hover:bg-slate-50'
+                    : 'border-brand-border bg-white hover:bg-slate-50/70'
                 }`}
               >
                 <div className="flex items-center gap-2">
@@ -843,9 +841,9 @@ export const ImportPage: React.FC = () => {
         </div>
 
         {/* Upload dropzone */}
-        <div className="rounded-xl border-2 border-dashed border-slate-300 bg-brand-bg/40 p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="rounded-card border-2 border-dashed border-brand-border-strong bg-brand-bg/60 p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
-            <div className="w-11 h-11 rounded-xl bg-white border border-brand-border flex items-center justify-center text-brand-blue shadow-sm shrink-0">
+            <div className="w-11 h-11 rounded-xl bg-white border border-brand-border flex items-center justify-center text-brand-blue shadow-xs shrink-0">
               <FileUp className="w-5 h-5" />
             </div>
             <div>
@@ -875,22 +873,23 @@ export const ImportPage: React.FC = () => {
             />
             <label
               htmlFor="import-file-input"
-              className="cursor-pointer px-3.5 py-2 rounded-lg border border-brand-border bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="cursor-pointer inline-flex items-center h-9 px-3.5 rounded-control border border-brand-border bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
             >
               Chọn tệp...
             </label>
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="md"
               disabled={!selectedFile || uploading}
+              isLoading={uploading}
               onClick={handlePreviewUpload}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-blue text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50"
+              leftIcon={<Upload className="w-4 h-4" />}
             >
-              <Upload className="w-4 h-4" />
               {uploading ? 'Đang kiểm tra...' : 'Kiểm tra & Xem trước'}
-            </button>
+            </Button>
           </div>
         </div>
-      </div>
+      </Card>
 
       {/* Detailed Post-Confirm Summary Banner (P2: rõ thực nhập, bỏ qua, từ chối + quét R1–R8) */}
       {lastResult && (
@@ -1220,6 +1219,7 @@ export const ImportPage: React.FC = () => {
             columns={logColumns}
             data={logs}
             rowKey={(r) => String(r.id)}
+            clientPageSize={15}
             emptyTitle="Chưa có lịch sử nhập dữ liệu nào"
             emptyDescription="Các lần kiểm tra và xác nhận import từ Excel/CSV sẽ được ghi nhận đầy đủ tại đây."
           />

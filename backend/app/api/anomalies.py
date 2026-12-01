@@ -4,7 +4,7 @@ import datetime
 import json
 import sqlite3
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from app.core.security import (
@@ -18,14 +18,25 @@ from app.core.security import (
     write_activity_log,
 )
 from app.schemas.common import RoleEnum
+from app.services.anomaly_review_service import (
+    enrich_anomaly_rows,
+    update_anomaly_review_workflow,
+)
 from app.services.anomaly_service import run_anomaly_scan
 
 router = APIRouter(prefix="/api/anomalies", tags=["anomalies"])
 
 
 class AnomalyReviewRequest(BaseModel):
-    review_status: str = Field(..., pattern="^(confirmed|dismissed|open)$")
-    review_note: Optional[str] = Field(default=None, max_length=500)
+    review_status: Optional[str] = Field(default=None, pattern="^(confirmed|dismissed|open)$")
+    workflow_status: Optional[str] = Field(
+        default=None,
+        pattern="^(PENDING_REVIEW|IN_REVIEW|WAITING_EMPLOYEE|RESOLVED_VALID|RESOLVED_INVALID|NEEDS_FOLLOW_UP)$",
+    )
+    review_note: Optional[str] = Field(default=None, max_length=1000)
+    conclusion_reason: Optional[str] = Field(default=None, max_length=1000)
+    internal_note: Optional[str] = Field(default=None, max_length=2000)
+    assigned_reviewer_user_id: Optional[str] = Field(default=None, max_length=64)
 
 
 def _resolve_anomaly_scope(user: AuthenticatedUser) -> str:
@@ -84,6 +95,7 @@ def list_anomalies(
     rule_code: Optional[str] = Query(default="all"),
     severity: Optional[str] = Query(default="all"),
     review_status: Optional[str] = Query(default="all"),
+    workflow_status: Optional[str] = Query(default="all"),
     department_id: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
     current_user: AuthenticatedUser = Depends(
@@ -157,8 +169,14 @@ def list_anomalies(
         params,
     ).fetchall()
 
+    serialized = [_serialize_anomaly(r, current_user) for r in rows]
+    enrich_anomaly_rows(conn, serialized, current_user)
+    if workflow_status and workflow_status != "all":
+        wf_target = workflow_status.strip().upper()
+        serialized = [it for it in serialized if str(it.get("workflow_status")).upper() == wf_target]
+
     return {
-        "total": len(rows),
+        "total": len(serialized),
         "can_review": current_user.has_permission("anomaly.review"),
         "summary": {
             "total": int(summary_row["total"] or 0),
@@ -169,7 +187,7 @@ def list_anomalies(
             "medium": int(summary_row["medium_count"] or 0),
             "low": int(summary_row["low_count"] or 0),
         },
-        "items": [_serialize_anomaly(r, current_user) for r in rows],
+        "items": serialized,
     }
 
 
@@ -199,52 +217,32 @@ def get_anomaly_detail(
         record_department_id=row["department_id"],
         record_scope_type=row["scope_type"],
     )
-    return _serialize_anomaly(row, current_user)
+    item = _serialize_anomaly(row, current_user)
+    enrich_anomaly_rows(conn, [item], current_user)
+    return item
 
 
 @router.post("/{anomaly_id}/review")
 def review_anomaly(
     anomaly_id: int,
     payload: AnomalyReviewRequest,
+    request: Request,
     current_user: AuthenticatedUser = Depends(require_permissions("anomaly.review")),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ) -> Dict[str, Any]:
-    if current_user.role not in (RoleEnum.manager, RoleEnum.hr):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Chỉ Trưởng phòng (phòng mình) hoặc Nhân sự (HR) mới được xử lý cảnh báo nghiệp vụ R1-R8.",
-        )
-    row = conn.execute("SELECT * FROM v_anomalies WHERE anomaly_id = ?", (anomaly_id,)).fetchone()
-    if not row:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy cảnh báo bất thường.")
-
-    if current_user.role == RoleEnum.manager and row["department_id"] != current_user.department_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Trưởng phòng chỉ được xử lý cảnh báo thuộc phòng ban mình quản lý.",
-        )
-
-    before_obj = {"review_status": row["review_status"], "review_note": row["review_note"]}
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    note = (payload.review_note or "").strip() or None
-
-    conn.execute(
-        """
-        UPDATE anomalies
-        SET review_status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?
-        WHERE anomaly_id = ?
-        """,
-        (payload.review_status, current_user.employee_id, now_str, note, anomaly_id),
-    )
-    write_activity_log(
+    update_anomaly_review_workflow(
         conn,
-        actor_user_id=current_user.user_id,
-        action="review_anomaly",
-        entity_type="anomaly",
-        entity_id=str(anomaly_id),
-        before_obj=before_obj,
-        after_obj={"review_status": payload.review_status, "review_note": note, "reviewed_by": current_user.employee_id},
+        anomaly_id=anomaly_id,
+        actor=current_user,
+        workflow_status=payload.workflow_status,
+        legacy_review_status=payload.review_status,
+        review_note=payload.review_note,
+        internal_note=payload.internal_note,
+        conclusion_reason=payload.conclusion_reason,
+        assigned_reviewer_user_id=payload.assigned_reviewer_user_id,
+        ip_address=request.client.host if request.client else None,
     )
-    conn.commit()
     refreshed = conn.execute("SELECT * FROM v_anomalies WHERE anomaly_id = ?", (anomaly_id,)).fetchone()
-    return {"status": "ok", "anomaly": _serialize_anomaly(refreshed, current_user)}
+    item = _serialize_anomaly(refreshed, current_user)
+    enrich_anomaly_rows(conn, [item], current_user)
+    return {"status": "ok", "anomaly": item}

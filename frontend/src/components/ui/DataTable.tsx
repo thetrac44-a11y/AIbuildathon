@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { EmptyState } from './EmptyState';
 
 export interface ColumnDef<T> {
   key: string;
   header: string;
   render?: (row: T) => React.ReactNode;
+  className?: string;
 }
 
 export interface DataTablePagination {
@@ -22,6 +23,8 @@ export interface DataTableProps<T> {
   emptyDescription?: string;
   onRowClick?: (row: T) => void;
   pagination?: DataTablePagination;
+  /** Optional automatic client-side pagination for large unpaginated arrays (eliminates nested vertical scrollbars) */
+  clientPageSize?: number;
 }
 
 export function DataTable<T>({
@@ -32,44 +35,75 @@ export function DataTable<T>({
   emptyDescription = 'Hãy thử thay đổi bộ lọc thời gian hoặc từ khóa tìm kiếm.',
   onRowClick,
   pagination,
+  clientPageSize,
 }: DataTableProps<T>) {
+  const [clientPage, setClientPage] = useState(1);
+
+  useEffect(() => {
+    setClientPage(1);
+  }, [data.length, clientPageSize]);
+
   if (data.length === 0) {
     return <EmptyState title={emptyTitle} description={emptyDescription} />;
   }
 
-  const totalCount = pagination ? pagination.totalCount : data.length;
-  const totalPages = pagination
-    ? Math.max(1, Math.ceil(pagination.totalCount / Math.max(1, pagination.pageSize)))
+  const useClientPagination = Boolean(!pagination && clientPageSize && data.length > clientPageSize);
+  const effectivePagination: DataTablePagination | undefined = pagination
+    ? pagination
+    : useClientPagination && clientPageSize
+      ? {
+          page: clientPage,
+          pageSize: clientPageSize,
+          totalCount: data.length,
+          onPageChange: setClientPage,
+        }
+      : undefined;
+
+  const visibleData =
+    useClientPagination && clientPageSize
+      ? data.slice((clientPage - 1) * clientPageSize, clientPage * clientPageSize)
+      : data;
+
+  const totalCount = effectivePagination ? effectivePagination.totalCount : data.length;
+  const totalPages = effectivePagination
+    ? Math.max(1, Math.ceil(effectivePagination.totalCount / Math.max(1, effectivePagination.pageSize)))
     : 1;
-  const showPagination = Boolean(pagination && totalPages > 1);
+  const showPagination = Boolean(effectivePagination && totalPages > 1);
 
   return (
-    <div className="rounded-card border border-brand-border bg-white overflow-hidden shadow-sm">
-      <div className="overflow-x-auto max-h-[480px]">
+    <div className="rounded-card border border-brand-border bg-white overflow-hidden shadow-card">
+      <div className="overflow-x-auto">
         <table className="w-full text-left border-collapse">
-          <thead className="bg-slate-50 border-b border-brand-border sticky top-0 z-10">
+          <thead className="bg-slate-50/90 border-b border-brand-border">
             <tr>
               {columns.map((col) => (
                 <th
                   key={col.key}
-                  className="px-4 py-3 text-xs font-semibold text-slate-600 whitespace-nowrap"
+                  className={`px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap ${
+                    col.className || ''
+                  }`}
                 >
                   {col.header}
                 </th>
               ))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-brand-border text-xs text-slate-700">
-            {data.map((row, idx) => (
+          <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
+            {visibleData.map((row, idx) => (
               <tr
                 key={rowKey(row, idx)}
                 onClick={() => onRowClick?.(row)}
                 className={`transition-colors ${
-                  onRowClick ? 'cursor-pointer hover:bg-blue-50/40' : 'hover:bg-slate-50/70'
+                  onRowClick
+                    ? 'cursor-pointer hover:bg-blue-50/45'
+                    : 'hover:bg-slate-50/80'
                 }`}
               >
                 {columns.map((col) => (
-                  <td key={col.key} className="px-4 py-3 whitespace-nowrap">
+                  <td
+                    key={col.key}
+                    className={`px-4 py-3 whitespace-nowrap tabular-nums ${col.className || ''}`}
+                  >
                     {col.render ? col.render(row) : String((row as Record<string, unknown>)[col.key] ?? '')}
                   </td>
                 ))}
@@ -78,30 +112,30 @@ export function DataTable<T>({
           </tbody>
         </table>
       </div>
-      <div className="px-4 py-2.5 bg-slate-50/60 border-t border-brand-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-        <span>
-          {showPagination && pagination
-            ? `Hiển thị ${data.length} / ${totalCount} bản ghi`
+      <div className="px-4 py-3 bg-slate-50/70 border-t border-brand-border flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+        <span className="tabular-nums">
+          {showPagination && effectivePagination
+            ? `Hiển thị ${visibleData.length} / ${totalCount} bản ghi`
             : `Tổng số dòng: ${totalCount}`}
         </span>
-        {showPagination && pagination && (
+        {showPagination && effectivePagination && (
           <div className="flex items-center gap-2">
-            <span className="font-medium text-slate-700">
-              Trang {pagination.page} / {totalPages}
+            <span className="font-medium text-slate-700 tabular-nums">
+              Trang {effectivePagination.page} / {totalPages}
             </span>
             <button
               type="button"
-              disabled={pagination.page <= 1}
-              onClick={() => pagination.onPageChange(pagination.page - 1)}
-              className="px-2.5 py-1 rounded-md border border-brand-border bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              disabled={effectivePagination.page <= 1}
+              onClick={() => effectivePagination.onPageChange(effectivePagination.page - 1)}
+              className="h-8 px-3 rounded-lg border border-brand-border bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               ← Trang trước
             </button>
             <button
               type="button"
-              disabled={pagination.page >= totalPages}
-              onClick={() => pagination.onPageChange(pagination.page + 1)}
-              className="px-2.5 py-1 rounded-md border border-brand-border bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              disabled={effectivePagination.page >= totalPages}
+              onClick={() => effectivePagination.onPageChange(effectivePagination.page + 1)}
+              className="h-8 px-3 rounded-lg border border-brand-border bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               Trang sau →
             </button>

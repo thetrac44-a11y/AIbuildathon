@@ -188,8 +188,8 @@ export const AuthCallbackPage: React.FC = () => {
   }, [location.pathname, navigate, refreshProfile]);
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-2xl border border-brand-border bg-white p-7 shadow-sm text-center">
+    <div className="min-h-screen bg-brand-bg flex items-center justify-center p-4">
+      <div className="w-full max-w-md rounded-card border border-brand-border bg-white p-7 shadow-card text-center">
         <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-brand-blue mb-3">
           <ShieldCheck className="w-4 h-4" />
           HR Attendance Copilot • Xác thực tài khoản

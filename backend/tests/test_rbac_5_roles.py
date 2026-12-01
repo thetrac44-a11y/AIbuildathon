@@ -214,17 +214,22 @@ def test_hr_rbac_matrix_and_system_admin_boundaries(rbac5_env):
     assert client.get("/api/rag/documents", headers=hr_headers).status_code == 200
     assert client.get("/api/audit/activity", headers=hr_headers).status_code == 200
 
-    # HR attendance adjustment PASS
+    # HR attendance edit MUST be strictly blocked (Attendance Immutability Policy)
     conn = get_connection(db_file, readonly=True)
-    att_id = conn.execute("SELECT id FROM attendance WHERE employee_id = 'NV007' LIMIT 1").fetchone()["id"]
+    att_row = conn.execute("SELECT id, check_in, source FROM attendance WHERE employee_id = 'NV007' LIMIT 1").fetchone()
     conn.close()
+    att_id = att_row["id"]
     adj = client.patch(
         f"/api/attendance/{att_id}",
         headers=hr_headers,
-        json={"check_in": "2026-06-01 08:25:00", "reason": "Điều chỉnh do lỗi máy chấm công"},
+        json={"check_in": "2026-06-01 08:25:00", "reason": "Thử chỉnh sửa bản ghi gốc"},
     )
-    assert adj.status_code == 200
-    assert adj.json()["record"]["source"] == "hr_adjusted"
+    assert adj.status_code == 403
+    conn = get_connection(db_file, readonly=True)
+    att_after = conn.execute("SELECT check_in, source FROM attendance WHERE id = ?", (att_id,)).fetchone()
+    conn.close()
+    assert att_after["check_in"] == att_row["check_in"]
+    assert att_after["source"] == att_row["source"]
 
     # FAIL: HR MUST NOT access system dashboard, RBAC role management, system config, kiosk devices, query audit
     assert client.get("/api/admin/system-dashboard", headers=hr_headers).status_code == 403

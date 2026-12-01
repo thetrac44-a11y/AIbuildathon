@@ -12,6 +12,7 @@ from app.api.assistant import router as assistant_router
 from app.api.reports import router as reports_router
 from app.api.notifications import router as notifications_router
 from app.api.face_kiosk import router as face_kiosk_router
+from app.api.attendance_evidence import router as attendance_evidence_router
 from app.services.face_service import initialize_face_engine
 
 
@@ -36,7 +37,7 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Idempotency-Key"],
     )
 
     @application.middleware("http")
@@ -59,6 +60,7 @@ def create_app() -> FastAPI:
     application.include_router(reports_router)
     application.include_router(notifications_router)
     application.include_router(face_kiosk_router)
+    application.include_router(attendance_evidence_router)
     return application
 
 

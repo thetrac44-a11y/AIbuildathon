@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.db.connection import is_postgres_connection
-from app.services.notification_service import notify_anomalies_detected
+from app.services.notification_service import RULE_LABELS_VN, notify_anomalies_detected
+
+logger = logging.getLogger(__name__)
 
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql"
 SQL_PG_DIR = Path(__file__).resolve().parents[2] / "sql_postgres"
@@ -343,3 +346,128 @@ def run_anomaly_scan(
         "total_detected": sum(by_rule.values()),
         "by_rule": by_rule,
     }
+
+
+def _upsert_anomaly_record(
+    conn: Any,
+    rec: Dict[str, Any],
+) -> tuple[Optional[int], bool, str]:
+    """Idempotently upsert one anomaly record; returns `(anomaly_id, is_new, review_status)`."""
+    existing = conn.execute(
+        "SELECT anomaly_id, review_status FROM anomalies WHERE dedup_key = ?",
+        (rec["dedup_key"],),
+    ).fetchone()
+
+    if existing is None:
+        cur = conn.execute(
+            """
+            INSERT INTO anomalies (
+                employee_id, department_id, scope_type, rule_code, anomaly_type,
+                severity, period, evidence, explanation, review_status, dedup_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
+            """,
+            (
+                rec["employee_id"],
+                rec["department_id"],
+                rec["scope_type"],
+                rec["rule_code"],
+                rec["anomaly_type"],
+                rec["severity"],
+                rec["period"],
+                rec["evidence"],
+                rec["explanation"],
+                rec["dedup_key"],
+            ),
+        )
+        anom_id = cur.lastrowid
+        if anom_id is None:
+            ref = conn.execute(
+                "SELECT anomaly_id FROM anomalies WHERE dedup_key = ?",
+                (rec["dedup_key"],),
+            ).fetchone()
+            anom_id = ref["anomaly_id"] if ref else None
+        return (int(anom_id) if anom_id is not None else None, True, "open")
+
+    conn.execute(
+        """
+        UPDATE anomalies
+        SET severity = ?, evidence = ?, explanation = ?
+        WHERE anomaly_id = ?
+        """,
+        (rec["severity"], rec["evidence"], rec["explanation"], existing["anomaly_id"]),
+    )
+    return (int(existing["anomaly_id"]), False, str(existing["review_status"] or "open"))
+
+
+def evaluate_employee_anomalies_post_attendance(
+    conn: Any,
+    *,
+    employee_id: str,
+    department_id: str,
+    period: str,
+    work_date: str,
+) -> List[Dict[str, Any]]:
+    """Evaluate all 8 deterministic SQL rules (R1–R8) AFTER an attendance event is committed.
+
+    Strictly non-blocking: persists/refreshes matching anomalies for HR/Manager review and returns
+    warning descriptors to attach to the attendance success response. Never modifies attendance rows.
+    """
+    sql_root = SQL_PG_DIR if is_postgres_connection(conn) else SQL_DIR
+    warnings: List[Dict[str, Any]] = []
+    newly_inserted_anomalies: List[Dict[str, Any]] = []
+
+    for rule_code, anomaly_type, filename in RULE_SQL_FILES:
+        sql_path = sql_root / filename
+        sql_text = sql_path.read_text(encoding="utf-8")
+        # R8 (leave_over_balance) aggregates approved annual leave across the full year;
+        # querying with period=None ensures an employee who already exceeded balance is still flagged.
+        query_period = None if rule_code == "R8" else period
+        rows = conn.execute(sql_text, {"period": query_period}).fetchall()
+
+        matched_rows: List[Any] = []
+        for row in rows:
+            r = dict(row)
+            if rule_code == "R5":
+                if str(r.get("department_id") or "") != department_id:
+                    continue
+                emp_ids = {e.strip() for e in str(r.get("employee_ids") or "").split(",") if e.strip()}
+                if str(r.get("work_date") or "")[:10] == work_date or employee_id in emp_ids:
+                    matched_rows.append(row)
+            else:
+                if str(r.get("employee_id") or "") == employee_id:
+                    matched_rows.append(row)
+
+        for row in matched_rows:
+            rec = _build_anomaly_record(rule_code, anomaly_type, row)
+            anom_id, is_new, rev_status = _upsert_anomaly_record(conn, rec)
+            if is_new:
+                newly_inserted_anomalies.append({**rec, "anomaly_id": anom_id})
+
+            rule_title = RULE_LABELS_VN.get(rule_code, f"Cảnh báo {rule_code}")
+            warnings.append(
+                {
+                    "anomaly_id": anom_id,
+                    "rule_code": rule_code,
+                    "anomaly_type": anomaly_type,
+                    "severity": str(rec["severity"]),
+                    "title": rule_title,
+                    "message": (
+                        f"Phát hiện bất thường {rule_code} – {rule_title}: {rec['explanation']} "
+                        "Bản ghi chấm công đã được lưu và chuyển HR/Manager xem xét."
+                    ),
+                    "review_status": "pending_review" if rev_status == "open" else rev_status,
+                    "needs_hr_review": rev_status == "open",
+                    "source": "rule_engine",
+                }
+            )
+
+    conn.commit()
+    if newly_inserted_anomalies:
+        try:
+            notify_anomalies_detected(conn, newly_inserted_anomalies)
+        except Exception:
+            logger.exception(
+                "Notification dispatch failed after persisting anomalies for employee=%s (anomalies remain saved)",
+                employee_id,
+            )
+    return warnings

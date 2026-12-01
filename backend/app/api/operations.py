@@ -37,6 +37,17 @@ from app.services.import_service import (
     get_import_log_detail,
     stage_and_validate_import,
 )
+from app.services.attendance_evidence_service import (
+    get_attendance_evidence_summary_map,
+    write_review_audit_log,
+)
+from app.services.leave_service import (
+    calculate_hourly_leave_duration,
+    check_leave_overlap,
+    format_days_vn,
+    get_employee_shift_policy,
+    round_leave_days,
+)
 from app.services.notification_service import (
     notify_attendance_updated,
     notify_leave_cancelled,
@@ -73,7 +84,7 @@ def _parse_attendance_timestamp(raw_value: Optional[str], field_name: str) -> Tu
 
 @router.get("/attendance")
 def list_attendance(
-    period: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+    period: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
     date_from: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     date_to: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     status_filter: Optional[str] = Query(default="all", alias="status"),
@@ -151,12 +162,42 @@ def list_attendance(
         [*params, page_size, offset],
     ).fetchall()
 
+    items = [dict(r) for r in rows]
+    ev_map = get_attendance_evidence_summary_map(conn, [int(it["id"]) for it in items])
+
+    # Batch-check related R1–R8 anomaly counts per (employee_id, period)
+    emp_periods = {(str(it["employee_id"]), str(it["period"])) for it in items}
+    anom_counts: Dict[Tuple[str, str], int] = {}
+    if emp_periods:
+        emp_ids = sorted({ep[0] for ep in emp_periods})
+        periods = sorted({ep[1] for ep in emp_periods})
+        e_ph = ", ".join(["?"] * len(emp_ids))
+        p_ph = ", ".join(["?"] * len(periods))
+        a_rows = conn.execute(
+            f"""
+            SELECT employee_id, period, COUNT(*) AS cnt
+            FROM anomalies
+            WHERE employee_id IN ({e_ph}) AND period IN ({p_ph})
+            GROUP BY employee_id, period
+            """,
+            [*emp_ids, *periods],
+        ).fetchall()
+        for ar in a_rows:
+            anom_counts[(str(ar["employee_id"]), str(ar["period"]))] = int(ar["cnt"])
+
+    for it in items:
+        ev_info = ev_map.get(int(it["id"]), {"evidence_status": "none", "evidence_count": 0})
+        it["evidence_status"] = ev_info["evidence_status"]
+        it["evidence_count"] = ev_info["evidence_count"]
+        it["anomaly_count"] = anom_counts.get((str(it["employee_id"]), str(it["period"])), 0)
+        it["is_immutable"] = True
+
     return {
         "total": total,
         "page": page,
         "page_size": page_size,
         "total_pages": max(1, (total + page_size - 1) // page_size),
-        "items": [dict(r) for r in rows],
+        "items": items,
     }
 
 
@@ -188,139 +229,76 @@ def get_attendance_detail(
         record_employee_id=row["employee_id"],
         record_department_id=row["department_id"],
     )
-    return dict(row)
+    detail = dict(row)
+    ev_info = get_attendance_evidence_summary_map(conn, [int(detail["id"])]).get(
+        int(detail["id"]), {"evidence_status": "none", "evidence_count": 0}
+    )
+    detail["evidence_status"] = ev_info["evidence_status"]
+    detail["evidence_count"] = ev_info["evidence_count"]
+    anom_cnt = conn.execute(
+        "SELECT COUNT(*) FROM anomalies WHERE employee_id = ? AND period = ?",
+        (detail["employee_id"], detail["period"]),
+    ).fetchone()[0]
+    detail["anomaly_count"] = int(anom_cnt or 0)
+    detail["is_immutable"] = True
+    return detail
 
 
 @router.patch("/attendance/{record_id}")
 def adjust_attendance_record(
     record_id: int,
     payload: AttendanceAdjustRequest,
-    current_user: AuthenticatedUser = Depends(require_permissions("attendance.adjust")),
+    current_user: AuthenticatedUser = Depends(get_current_user),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ):
-    """Business HR attendance adjustment with strict timestamp validation, mandatory reason & audit log."""
-    if current_user.role != RoleEnum.hr:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Chỉ vai trò Nhân sự (HR) mới được phép điều chỉnh dữ liệu chấm công nghiệp vụ.",
-        )
-    if payload.check_in is None and payload.check_out is None and payload.status is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cần cung cấp ít nhất một trường điều chỉnh.")
+    """IMMUTABILITY GUARD: Original attendance records CANNOT be edited through the HR/Admin interface.
 
-    parsed_in_str, parsed_in_dt = (
-        _parse_attendance_timestamp(payload.check_in, "check_in") if payload.check_in is not None else (None, None)
-    )
-    parsed_out_str, parsed_out_dt = (
-        _parse_attendance_timestamp(payload.check_out, "check_out") if payload.check_out is not None else (None, None)
-    )
-
-    begin_write_transaction(conn)
+    Preserves original check-in/check-out timestamps, employee IDs, and event types.
+    HR/Manager must use Anomaly Review workflow & Employee Explanation instead.
+    """
     try:
-        lock_suffix = " FOR UPDATE" if is_postgres_connection(conn) else ""
-        existing = conn.execute(f"SELECT * FROM attendance WHERE id = ?{lock_suffix}", (record_id,)).fetchone()
-        if not existing:
-            conn.rollback()
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy bản ghi chấm công.")
-        if existing["employee_id"] == current_user.employee_id:
-            conn.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Không được phép tự điều chỉnh dữ liệu chấm công của chính mình.",
-            )
-
-        before_obj = dict(existing)
-        work_date_dt = datetime.date.fromisoformat(str(existing["work_date"])[:10])
-        updates: Dict[str, Any] = {}
-
-        if payload.check_in is not None:
-            updates["check_in"] = parsed_in_str
-        if payload.check_out is not None:
-            updates["check_out"] = parsed_out_str
-        if payload.status is not None:
-            updates["status"] = payload.status
-            if payload.status in ("absent", "on_leave", "holiday") and payload.check_in is None and payload.check_out is None:
-                updates["check_in"] = None
-                updates["check_out"] = None
-
-        effective_status = updates.get("status", existing["status"])
-        effective_check_in = updates["check_in"] if "check_in" in updates else existing["check_in"]
-        effective_check_out = updates["check_out"] if "check_out" in updates else existing["check_out"]
-
-        if effective_status in ("absent", "on_leave", "holiday") and (effective_check_in or effective_check_out):
-            conn.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Trạng thái vắng, nghỉ phép hoặc ngày lễ không được đi kèm giờ check-in/check-out.",
-            )
-
-        eff_in_dt = parsed_in_dt if "check_in" in updates else (
-            _parse_attendance_timestamp(str(effective_check_in), "check_in")[1] if effective_check_in else None
-        )
-        eff_out_dt = parsed_out_dt if "check_out" in updates else (
-            _parse_attendance_timestamp(str(effective_check_out), "check_out")[1] if effective_check_out else None
-        )
-
-        if eff_in_dt is not None and eff_in_dt.date() != work_date_dt:
-            conn.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Ngày của check_in ({eff_in_dt.date().isoformat()}) phải khớp work_date ({work_date_dt.isoformat()}).",
-            )
-        if eff_out_dt is not None and eff_out_dt.date() not in (work_date_dt, work_date_dt + datetime.timedelta(days=1)):
-            conn.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Ngày của check_out ({eff_out_dt.date().isoformat()}) không khớp work_date ({work_date_dt.isoformat()}).",
-            )
-        if eff_in_dt is not None and eff_out_dt is not None and eff_out_dt < eff_in_dt:
-            conn.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Giờ ra (check_out) phải lớn hơn hoặc bằng giờ vào (check_in).",
-            )
-
-        updates["source"] = "hr_adjusted"
-        set_clauses = [f"{col} = ?" for col in updates.keys()]
-        conn.execute(f"UPDATE attendance SET {', '.join(set_clauses)} WHERE id = ?", [*updates.values(), record_id])
-
-        after_row = conn.execute("SELECT * FROM v_attendance_daily WHERE id = ?", (record_id,)).fetchone()
-        write_activity_log(
+        write_review_audit_log(
             conn,
             actor_user_id=current_user.user_id,
-            action="adjust_attendance",
-            entity_type="attendance",
-            entity_id=str(record_id),
-            before_obj=before_obj,
-            after_obj={**updates, "reason": payload.reason.strip()},
+            actor_role=current_user.role.value,
+            action="attendance_edit_blocked",
+            attendance_id=record_id,
+            note="Từ chối yêu cầu chỉnh sửa bản ghi chấm công gốc (dữ liệu bất biến).",
+            metadata={"attempted_fields": [k for k, v in payload.model_dump().items() if v is not None and k != "reason"]},
         )
         conn.commit()
-        after_dict = dict(after_row)
-    except HTTPException:
-        raise
     except Exception:
-        conn.rollback()
-        raise
-
-    notify_attendance_updated(
-        conn,
-        record_id=record_id,
-        employee_id=str(after_dict["employee_id"]),
-        employee_name=str(after_dict.get("full_name") or after_dict["employee_id"]),
-        department_id=str(after_dict["department_id"]),
-        work_date=str(after_dict["work_date"])[:10],
-        status_val=str(after_dict["status"]),
-        check_in=after_dict.get("check_in"),
-        check_out=after_dict.get("check_out"),
-        reason=payload.reason.strip(),
-        actor_user_id=current_user.user_id,
-        actor_name=current_user.full_name,
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            "Bản ghi chấm công gốc là dữ liệu bất biến và không được phép chỉnh sửa qua giao diện HR/Admin. "
+            "Vui lòng sử dụng quy trình Xem xét cảnh báo (Anomaly Review) hoặc Yêu cầu giải trình nhân viên."
+        ),
     )
-    return {"status": "ok", "record": after_dict}
 
 
 # =============================================================================
 # 2. LEAVE MANAGEMENT (CREATE, CANCEL, APPROVE/REJECT + AUDIT)
 # =============================================================================
+
+def _serialize_leave_item(raw: Any) -> Dict[str, Any]:
+    item = dict(raw)
+    item["requires_executive_approval"] = bool(item.get("requires_executive_approval", 0))
+    item["leave_unit"] = str(item.get("leave_unit") or "full_day")
+    if item.get("leave_days") is not None:
+        item["leave_days"] = round_leave_days(float(item["leave_days"]))
+    if item.get("leave_hours") is not None:
+        item["leave_hours"] = round(float(item["leave_hours"]), 2)
+    else:
+        item["leave_hours"] = None
+    item["start_time"] = str(item["start_time"])[:5] if item.get("start_time") else None
+    item["end_time"] = str(item["end_time"])[:5] if item.get("end_time") else None
+    return item
+
 
 def _get_annual_leave_balance_info(conn: sqlite3.Connection, employee_id: str) -> Dict[str, float]:
     emp = conn.execute("SELECT annual_leave_balance FROM employees WHERE employee_id = ?", (employee_id,)).fetchone()
@@ -333,11 +311,11 @@ def _get_annual_leave_balance_info(conn: sqlite3.Connection, employee_id: str) -
         """,
         (employee_id,),
     ).fetchone()[0]
-    used_f = float(used or 0.0)
+    used_f = round_leave_days(float(used or 0.0))
     return {
         "annual_leave_balance": quota,
         "used_annual_leave": used_f,
-        "remaining_annual_leave": max(0.0, round(quota - used_f, 1)),
+        "remaining_annual_leave": max(0.0, round_leave_days(quota - used_f)),
     }
 
 
@@ -363,6 +341,7 @@ def _is_executive_approval_enabled(conn: sqlite3.Connection) -> bool:
 def list_leaves(
     status_filter: Optional[str] = Query(default="all", alias="status"),
     leave_type: Optional[str] = Query(default="all"),
+    leave_unit: Optional[str] = Query(default="all", pattern="^(all|full_day|hourly)$"),
     period: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
     department_id: Optional[str] = Query(default=None),
     requires_executive_approval: Optional[bool] = Query(default=None),
@@ -425,6 +404,9 @@ def list_leaves(
     if leave_type and leave_type != "all":
         where_clauses.append("v.leave_type = ?")
         params.append(leave_type)
+    if leave_unit and leave_unit != "all":
+        where_clauses.append("COALESCE(v.leave_unit, 'full_day') = ?")
+        params.append(leave_unit)
     if period:
         where_clauses.append("v.period = ?")
         params.append(period)
@@ -450,8 +432,7 @@ def list_leaves(
     exec_approval_enabled = _is_executive_approval_enabled(conn)
     items = []
     for r in rows:
-        item = dict(r)
-        item["requires_executive_approval"] = bool(item.get("requires_executive_approval", 0))
+        item = _serialize_leave_item(r)
         # Sync UI can_review strictly with POST /api/leaves/{id}/review rules across all 5 roles
         can_review = False
         if item["status"] == "pending" and item["employee_id"] != current_user.employee_id:
@@ -487,6 +468,7 @@ def list_leaves(
             "rejected": int(kpi_row["rejected_count"] or 0),
         },
         "my_balance": _get_annual_leave_balance_info(conn, current_user.employee_id),
+        "shift_policy": get_employee_shift_policy(conn, current_user.employee_id),
         "items": items,
     }
 
@@ -531,7 +513,7 @@ def get_leave_detail(
         """,
         (request_id,),
     ).fetchall()
-    return {"request": dict(row), "timeline": [dict(l) for l in logs]}
+    return {"request": _serialize_leave_item(row), "timeline": [dict(l) for l in logs]}
 
 
 @router.post("/leaves", status_code=status.HTTP_201_CREATED)
@@ -540,17 +522,60 @@ def create_leave_request(
     current_user: AuthenticatedUser = Depends(require_permissions("leave.create.self")),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ):
+    leave_unit = payload.leave_unit or "full_day"
+    effective_to_date = payload.to_date if payload.to_date else (payload.from_date if leave_unit == "hourly" else None)
+    if not effective_to_date:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bắt buộc phải nhập ngày kết thúc cho đơn nghỉ nguyên ngày.")
+
     try:
         f_dt = datetime.date.fromisoformat(payload.from_date)
-        t_dt = datetime.date.fromisoformat(payload.to_date)
+        t_dt = datetime.date.fromisoformat(effective_to_date)
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ngày nghỉ không hợp lệ.")
 
     if t_dt < f_dt:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.")
 
-    # Calendar days inclusive (matching PDF specification)
-    requested_days = (t_dt - f_dt).days + 1
+    shift_policy = get_employee_shift_policy(conn, current_user.employee_id, payload.from_date)
+    target_work_hours = float(shift_policy["target_work_hours"])
+
+    start_time_val: Optional[str] = None
+    end_time_val: Optional[str] = None
+    leave_hours_val: Optional[float] = None
+
+    if leave_unit == "hourly":
+        if t_dt != f_dt:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Đơn xin nghỉ theo giờ chỉ áp dụng trong cùng một ngày.",
+            )
+        if not payload.start_time or not payload.end_time:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Đơn xin nghỉ theo giờ bắt buộc phải chọn giờ bắt đầu và giờ kết thúc.",
+            )
+        start_time_val = payload.start_time.strip()
+        end_time_val = payload.end_time.strip()
+        try:
+            leave_hours_val, requested_days = calculate_hourly_leave_duration(
+                start_time_val,
+                end_time_val,
+                work_start=shift_policy["work_start"],
+                work_end=shift_policy["work_end"],
+                lunch_start=shift_policy["lunch_start"],
+                lunch_end=shift_policy["lunch_end"],
+                target_work_hours=target_work_hours,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    else:
+        if payload.start_time or payload.end_time:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Đơn nghỉ nguyên ngày không được truyền giờ bắt đầu hoặc giờ kết thúc.",
+            )
+        # Calendar days inclusive (matching PDF specification)
+        requested_days = float((t_dt - f_dt).days + 1)
 
     begin_write_transaction(conn)
     try:
@@ -561,39 +586,57 @@ def create_leave_request(
                 (current_user.employee_id,),
             ).fetchone()
 
-        # Overlap check against pending/approved leaves
-        overlap = conn.execute(
-            """
-            SELECT request_id FROM leave_requests
-            WHERE employee_id = ? AND status IN ('pending', 'approved')
-              AND NOT (to_date < ? OR from_date > ?)
-            """,
-            (current_user.employee_id, payload.from_date, payload.to_date),
-        ).fetchone()
-        if overlap:
+        # Overlap & daily hourly cap check against pending/approved leaves
+        overlap_err = check_leave_overlap(
+            conn,
+            employee_id=current_user.employee_id,
+            from_date=payload.from_date,
+            to_date=effective_to_date,
+            leave_unit=leave_unit,
+            start_time=start_time_val,
+            end_time=end_time_val,
+            requested_hours=leave_hours_val,
+            target_work_hours=target_work_hours,
+        )
+        if overlap_err:
             conn.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Khoảng thời gian nghỉ bị trùng với một đơn đang chờ duyệt hoặc đã được duyệt.",
-            )
+            err_status, err_msg = overlap_err
+            raise HTTPException(status_code=err_status, detail=err_msg)
 
         # Validate annual leave balance (do NOT deduct yet while pending)
         if payload.leave_type == "annual":
             bal = _get_annual_leave_balance_info(conn, current_user.employee_id)
-            if requested_days > bal["remaining_annual_leave"]:
+            if requested_days > bal["remaining_annual_leave"] + 1e-6:
                 conn.rollback()
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Số ngày phép năm còn lại ({bal['remaining_annual_leave']} ngày) không đủ cho đơn {requested_days} ngày.",
+                    detail=(
+                        f"Số ngày phép năm còn lại ({format_days_vn(bal['remaining_annual_leave'])}) "
+                        f"không đủ cho đơn {format_days_vn(requested_days)}."
+                    ),
                 )
 
         req_exec_flag = 1 if payload.requires_executive_approval else 0
         cur = conn.execute(
             """
-            INSERT INTO leave_requests (employee_id, leave_type, from_date, to_date, reason, status, requires_executive_approval)
-            VALUES (?, ?, ?, ?, ?, 'pending', ?)
+            INSERT INTO leave_requests (
+                employee_id, leave_type, from_date, to_date, reason, status,
+                requires_executive_approval, leave_unit, start_time, end_time, leave_hours
+            )
+            VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
             """,
-            (current_user.employee_id, payload.leave_type, payload.from_date, payload.to_date, payload.reason.strip(), req_exec_flag),
+            (
+                current_user.employee_id,
+                payload.leave_type,
+                payload.from_date,
+                effective_to_date,
+                payload.reason.strip(),
+                req_exec_flag,
+                leave_unit,
+                start_time_val,
+                end_time_val,
+                leave_hours_val,
+            ),
         )
         req_id = cur.lastrowid
 
@@ -610,7 +653,16 @@ def create_leave_request(
             action="create_leave_request",
             entity_type="leave_request",
             entity_id=str(req_id),
-            after_obj={"employee_id": current_user.employee_id, "from_date": payload.from_date, "to_date": payload.to_date, "leave_days": requested_days},
+            after_obj={
+                "employee_id": current_user.employee_id,
+                "leave_unit": leave_unit,
+                "from_date": payload.from_date,
+                "to_date": effective_to_date,
+                "start_time": start_time_val,
+                "end_time": end_time_val,
+                "leave_hours": leave_hours_val,
+                "leave_days": requested_days,
+            },
         )
         conn.commit()
     except HTTPException:
@@ -620,7 +672,7 @@ def create_leave_request(
         raise
 
     created = conn.execute("SELECT * FROM v_leave_requests WHERE request_id = ?", (req_id,)).fetchone()
-    created_dict = dict(created)
+    created_dict = _serialize_leave_item(created)
     notify_leave_created(
         conn,
         request_id=int(req_id),
@@ -631,9 +683,13 @@ def create_leave_request(
         department_id=current_user.department_id,
         leave_type=payload.leave_type,
         from_date=payload.from_date,
-        to_date=payload.to_date,
+        to_date=effective_to_date,
         leave_days=requested_days,
         requires_executive_approval=bool(req_exec_flag),
+        leave_unit=leave_unit,
+        start_time=start_time_val,
+        end_time=end_time_val,
+        leave_hours=leave_hours_val,
     )
     return {"status": "ok", "request": created_dict}
 
@@ -804,9 +860,11 @@ def review_leave_request(
                 detail="Đơn nghỉ phép đã được xử lý đồng thời bởi người khác. Vui lòng tải lại.",
             )
 
-        # Only when approved: sync weekdays (non-holidays) to attendance table as on_leave if not present
-        if payload.decision == "approved":
-            holiday_set = {r[0] for r in conn.execute("SELECT holiday_date FROM holidays").fetchall()}
+        # Only when approved AND full_day: sync weekdays (non-holidays) to attendance table as on_leave if not present.
+        # CRITICAL: Hourly leave MUST NEVER mark the whole day as 'on_leave' or mutate original attendance timestamps!
+        row_leave_unit = str(row["leave_unit"] or "full_day")
+        if payload.decision == "approved" and row_leave_unit == "full_day":
+            holiday_set = {str(r[0])[:10] for r in conn.execute("SELECT holiday_date FROM holidays").fetchall()}
             cur_d = datetime.date.fromisoformat(str(row["from_date"])[:10])
             end_d = datetime.date.fromisoformat(str(row["to_date"])[:10])
             while cur_d <= end_d:
@@ -849,13 +907,23 @@ def review_leave_request(
             entity_type="leave_request",
             entity_id=str(request_id),
             before_obj={"status": "pending"},
-            after_obj={"status": payload.decision, "decision_note": note},
+            after_obj={
+                "status": payload.decision,
+                "decision_note": note,
+                "leave_unit": row_leave_unit,
+                "start_time": row["start_time"],
+                "end_time": row["end_time"],
+                "leave_hours": float(row["leave_hours"]) if row["leave_hours"] is not None else None,
+            },
         )
         reviewed_requester_id = str(row["employee_id"])
         reviewed_requester_role = str(row["requester_role"])
         reviewed_dept_id = str(row["department_id"])
         reviewed_from = str(row["from_date"])[:10]
         reviewed_to = str(row["to_date"])[:10]
+        reviewed_start_time = str(row["start_time"])[:5] if row["start_time"] else None
+        reviewed_end_time = str(row["end_time"])[:5] if row["end_time"] else None
+        reviewed_hours = float(row["leave_hours"]) if row["leave_hours"] is not None else None
         conn.commit()
     except HTTPException:
         raise
@@ -864,7 +932,7 @@ def review_leave_request(
         raise
 
     updated = conn.execute("SELECT * FROM v_leave_requests WHERE request_id = ?", (request_id,)).fetchone()
-    updated_dict = dict(updated)
+    updated_dict = _serialize_leave_item(updated)
     notify_leave_reviewed(
         conn,
         request_id=request_id,
@@ -879,6 +947,10 @@ def review_leave_request(
         from_date=reviewed_from,
         to_date=reviewed_to,
         decision_note=note or None,
+        leave_unit=row_leave_unit,
+        start_time=reviewed_start_time,
+        end_time=reviewed_end_time,
+        leave_hours=reviewed_hours,
     )
     return {"status": "ok", "request": updated_dict}
 

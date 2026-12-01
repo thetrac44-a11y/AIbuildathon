@@ -33,7 +33,7 @@ export const KioskFooter: React.FC<KioskFooterProps> = ({
       <div className="kiosk-footer-group">
         <span className="kiosk-footer-item">
           <span className={`kiosk-dot ${backendOnline ? 'online' : 'error'}`} />
-          HR Backend: <strong>{backendOnline ? 'Đã kết nối' : 'Mất kết nối'}</strong>
+          Đồng bộ HR Portal: <strong>{backendOnline ? 'Đã kết nối' : 'Mất kết nối'}</strong>
         </span>
         <span className="kiosk-footer-sep" aria-hidden="true">
           ·

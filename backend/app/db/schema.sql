@@ -53,7 +53,27 @@ CREATE TABLE IF NOT EXISTS leave_requests (
     reviewed_at TEXT NULL,
     decision_note TEXT NULL,
     cancelled_at TEXT NULL,
+    -- Extended hourly leave fields (additive, backward-compatible)
+    leave_unit TEXT NOT NULL DEFAULT 'full_day' CHECK (leave_unit IN ('full_day', 'hourly')),
+    start_time TEXT NULL,
+    end_time TEXT NULL,
+    leave_hours REAL NULL CHECK (leave_hours IS NULL OR (leave_hours > 0 AND leave_hours <= 8.0)),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
     CHECK (to_date >= from_date),
+    CHECK (
+        (leave_unit = 'full_day' AND start_time IS NULL AND end_time IS NULL AND leave_hours IS NULL)
+        OR
+        (
+            leave_unit = 'hourly'
+            AND from_date = to_date
+            AND start_time IS NOT NULL
+            AND end_time IS NOT NULL
+            AND end_time > start_time
+            AND leave_hours IS NOT NULL
+            AND leave_hours > 0
+            AND leave_hours <= 8.0
+        )
+    ),
     FOREIGN KEY (employee_id) REFERENCES employees(employee_id) ON UPDATE CASCADE ON DELETE RESTRICT,
     FOREIGN KEY (reviewed_by) REFERENCES employees(employee_id) ON UPDATE CASCADE ON DELETE SET NULL
 );
@@ -481,6 +501,91 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 
 -- =============================================================================
+-- 2E. ATTENDANCE EVIDENCE & REVIEW TABLES (PHASE 1 — NON-DESTRUCTIVE EXTENSION)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS attendance_evidence (
+    evidence_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    attendance_id INTEGER NOT NULL,
+    employee_id TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK (event_type IN ('check_in', 'check_out')),
+    evidence_type TEXT NOT NULL DEFAULT 'face_snapshot' CHECK (evidence_type IN ('face_snapshot', 'liveness_keyframe', 'manual_verification')),
+    storage_bucket TEXT NOT NULL DEFAULT 'attendance-evidence',
+    storage_object_path TEXT NULL,
+    mime_type TEXT NULL,
+    file_size_bytes INTEGER NULL CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),
+    sha256_checksum TEXT NULL,
+    trigger_reason TEXT NOT NULL DEFAULT 'policy_required',
+    upload_status TEXT NOT NULL DEFAULT 'uploaded' CHECK (upload_status IN ('uploaded', 'failed', 'expired', 'deleted')),
+    upload_error TEXT NULL,
+    consent_verified INTEGER NOT NULL DEFAULT 1 CHECK (consent_verified IN (0, 1)),
+    captured_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    expires_at TEXT NOT NULL,
+    deleted_at TEXT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    FOREIGN KEY (attendance_id) REFERENCES attendance(id) ON UPDATE CASCADE ON DELETE RESTRICT,
+    FOREIGN KEY (employee_id) REFERENCES employees(employee_id) ON UPDATE CASCADE ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS anomaly_review_states (
+    anomaly_id INTEGER PRIMARY KEY,
+    attendance_id INTEGER NULL,
+    workflow_status TEXT NOT NULL DEFAULT 'PENDING_REVIEW' CHECK (
+        workflow_status IN (
+            'PENDING_REVIEW',
+            'IN_REVIEW',
+            'WAITING_EMPLOYEE',
+            'RESOLVED_VALID',
+            'RESOLVED_INVALID',
+            'NEEDS_FOLLOW_UP'
+        )
+    ),
+    assigned_reviewer_user_id TEXT NULL,
+    conclusion_reason TEXT NULL,
+    internal_note TEXT NULL,
+    explanation_requested_at TEXT NULL,
+    explanation_requested_by TEXT NULL,
+    explanation_request_note TEXT NULL,
+    employee_explanation TEXT NULL,
+    employee_explained_at TEXT NULL,
+    updated_by_user_id TEXT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    FOREIGN KEY (anomaly_id) REFERENCES anomalies(anomaly_id) ON UPDATE CASCADE ON DELETE CASCADE,
+    FOREIGN KEY (attendance_id) REFERENCES attendance(id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (assigned_reviewer_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (explanation_requested_by) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (updated_by_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS attendance_review_audit_logs (
+    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_user_id TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    anomaly_id INTEGER NULL,
+    attendance_id INTEGER NULL,
+    evidence_id INTEGER NULL,
+    previous_status TEXT NULL,
+    new_status TEXT NULL,
+    note TEXT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    ip_address TEXT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    FOREIGN KEY (actor_user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE RESTRICT,
+    FOREIGN KEY (anomaly_id) REFERENCES anomalies(anomaly_id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (attendance_id) REFERENCES attendance(id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (evidence_id) REFERENCES attendance_evidence(evidence_id) ON UPDATE CASCADE ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_attendance_evidence_att ON attendance_evidence(attendance_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attendance_evidence_emp ON attendance_evidence(employee_id, captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attendance_evidence_retention ON attendance_evidence(upload_status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_anomaly_review_states_status ON anomaly_review_states(workflow_status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_att_review_audit_created ON attendance_review_audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_att_review_audit_anomaly ON attendance_review_audit_logs(anomaly_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_att_review_audit_evidence ON attendance_review_audit_logs(evidence_id, created_at DESC);
+
+-- =============================================================================
 -- 3. INDEXES
 -- =============================================================================
 
@@ -491,6 +596,7 @@ CREATE INDEX IF NOT EXISTS idx_attendance_work_date ON attendance(work_date);
 CREATE INDEX IF NOT EXISTS idx_attendance_status ON attendance(status);
 CREATE INDEX IF NOT EXISTS idx_leave_emp_status ON leave_requests(employee_id, status);
 CREATE INDEX IF NOT EXISTS idx_leave_dates ON leave_requests(from_date, to_date);
+CREATE INDEX IF NOT EXISTS idx_leave_requests_emp_unit_status_dates ON leave_requests(employee_id, leave_unit, status, from_date, to_date);
 CREATE INDEX IF NOT EXISTS idx_anomalies_period_sev ON anomalies(period, severity, review_status);
 CREATE INDEX IF NOT EXISTS idx_anomalies_dept ON anomalies(department_id);
 CREATE INDEX IF NOT EXISTS idx_anomalies_emp ON anomalies(employee_id);
@@ -548,14 +654,62 @@ SELECT
     CASE
         WHEN a.status = 'present'
              AND a.check_in IS NOT NULL
-             AND (julianday(a.check_in) - julianday(a.work_date || ' 08:30:00')) * 1440.0 > 5.0
-        THEN CAST(ROUND((julianday(a.check_in) - julianday(a.work_date || ' 08:30:00')) * 1440.0) AS INTEGER)
+             AND (julianday(a.check_in) - julianday(a.work_date || ' ' || COALESCE(
+                 (
+                     SELECT CASE
+                         WHEN MAX(lr.end_time) >= '12:00' AND MAX(lr.end_time) < '13:00' THEN '13:00'
+                         ELSE MAX(lr.end_time)
+                     END
+                     FROM leave_requests lr
+                     WHERE lr.employee_id = a.employee_id
+                       AND lr.status = 'approved'
+                       AND lr.leave_unit = 'hourly'
+                       AND lr.from_date = a.work_date
+                       AND lr.start_time IS NOT NULL
+                       AND lr.end_time IS NOT NULL
+                       AND lr.start_time <= '08:30'
+                 ),
+                 '08:30'
+             ) || ':00')) * 1440.0 > 5.0
+        THEN CAST(ROUND((julianday(a.check_in) - julianday(a.work_date || ' ' || COALESCE(
+                 (
+                     SELECT CASE
+                         WHEN MAX(lr.end_time) >= '12:00' AND MAX(lr.end_time) < '13:00' THEN '13:00'
+                         ELSE MAX(lr.end_time)
+                     END
+                     FROM leave_requests lr
+                     WHERE lr.employee_id = a.employee_id
+                       AND lr.status = 'approved'
+                       AND lr.leave_unit = 'hourly'
+                       AND lr.from_date = a.work_date
+                       AND lr.start_time IS NOT NULL
+                       AND lr.end_time IS NOT NULL
+                       AND lr.start_time <= '08:30'
+                 ),
+                 '08:30'
+             ) || ':00')) * 1440.0) AS INTEGER)
         ELSE 0
     END AS late_minutes,
     CASE
         WHEN a.status = 'present'
              AND a.check_in IS NOT NULL
-             AND (julianday(a.check_in) - julianday(a.work_date || ' 08:30:00')) * 1440.0 > 5.0
+             AND (julianday(a.check_in) - julianday(a.work_date || ' ' || COALESCE(
+                 (
+                     SELECT CASE
+                         WHEN MAX(lr.end_time) >= '12:00' AND MAX(lr.end_time) < '13:00' THEN '13:00'
+                         ELSE MAX(lr.end_time)
+                     END
+                     FROM leave_requests lr
+                     WHERE lr.employee_id = a.employee_id
+                       AND lr.status = 'approved'
+                       AND lr.leave_unit = 'hourly'
+                       AND lr.from_date = a.work_date
+                       AND lr.start_time IS NOT NULL
+                       AND lr.end_time IS NOT NULL
+                       AND lr.start_time <= '08:30'
+                 ),
+                 '08:30'
+             ) || ':00')) * 1440.0 > 5.0
         THEN 1
         ELSE 0
     END AS is_late,
@@ -569,6 +723,44 @@ SELECT
                         WHEN (julianday(a.check_out) - julianday(a.check_in)) * 24.0 > 5.0 THEN 1.0
                         ELSE 0.0
                       END
+                    - COALESCE(
+                        (
+                            SELECT SUM(
+                                MAX(
+                                    0.0,
+                                    (
+                                        MIN(julianday(a.check_out), julianday(a.work_date || ' ' || lr.end_time || ':00'))
+                                        - MAX(julianday(a.check_in), julianday(a.work_date || ' ' || lr.start_time || ':00'))
+                                    ) * 24.0
+                                    - CASE
+                                        WHEN (julianday(a.check_out) - julianday(a.check_in)) * 24.0 > 5.0 THEN
+                                            MAX(
+                                                0.0,
+                                                (
+                                                    MIN(
+                                                        MIN(julianday(a.check_out), julianday(a.work_date || ' ' || lr.end_time || ':00')),
+                                                        julianday(a.work_date || ' 13:00:00')
+                                                    )
+                                                    - MAX(
+                                                        MAX(julianday(a.check_in), julianday(a.work_date || ' ' || lr.start_time || ':00')),
+                                                        julianday(a.work_date || ' 12:00:00')
+                                                    )
+                                                ) * 24.0
+                                            )
+                                        ELSE 0.0
+                                      END
+                                )
+                            )
+                            FROM leave_requests lr
+                            WHERE lr.employee_id = a.employee_id
+                              AND lr.status = 'approved'
+                              AND lr.leave_unit = 'hourly'
+                              AND lr.from_date = a.work_date
+                              AND lr.start_time IS NOT NULL
+                              AND lr.end_time IS NOT NULL
+                        ),
+                        0.0
+                    )
                 ),
                 2
             )
@@ -598,17 +790,28 @@ SELECT
     lr.from_date,
     lr.to_date,
     substr(lr.from_date, 1, 7) AS period,
-    CAST(julianday(lr.to_date) - julianday(lr.from_date) + 1 AS INTEGER) AS leave_days,
+    CASE
+        WHEN lr.leave_unit = 'hourly' AND lr.leave_hours IS NOT NULL
+            THEN ROUND(lr.leave_hours / 8.0, 4)
+        ELSE ROUND(julianday(lr.to_date) - julianday(lr.from_date) + 1.0, 4)
+    END AS leave_days,
     lr.reason,
     lr.status,
     lr.requires_executive_approval,
     lr.reviewed_by,
+    reviewer.full_name AS reviewer_name,
     lr.reviewed_at,
     lr.decision_note,
-    lr.created_at
+    lr.created_at,
+    lr.leave_unit,
+    lr.start_time,
+    lr.end_time,
+    lr.leave_hours,
+    lr.updated_at
 FROM leave_requests lr
 JOIN employees e ON e.employee_id = lr.employee_id
-JOIN departments d ON d.department_id = e.department_id;
+JOIN departments d ON d.department_id = e.department_id
+LEFT JOIN employees reviewer ON reviewer.employee_id = lr.reviewed_by;
 
 CREATE VIEW IF NOT EXISTS v_anomalies AS
 SELECT

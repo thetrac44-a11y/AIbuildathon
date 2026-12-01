@@ -72,7 +72,7 @@ export const KioskDrawer: React.FC<KioskDrawerProps> = ({
             <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>
               {mode === 'today' ? 'Chấm công hôm nay' : 'Thông số Thiết bị & Camera'}
             </h2>
-            <p style={{ margin: '3px 0 0', fontSize: 12, color: '#9ab8c8' }}>
+            <p style={{ margin: '3px 0 0', fontSize: 12, color: '#CBD5E1' }}>
               {mode === 'today'
                 ? `Thiết bị ${device.kiosk_device_id} · Ngày ${formatShortDate(recentSummary?.today)}`
                 : 'Cấu hình đồng bộ từ HR Attendance Copilot Backend'}
@@ -206,10 +206,17 @@ export const KioskDrawer: React.FC<KioskDrawerProps> = ({
               )}
             </>
           ) : (
-            <div style={{ display: 'grid', gap: 20 }}>
-              <div>
-                <h3 style={{ margin: '0 0 8px', fontSize: 15, fontWeight: 800, color: '#ffffff' }}>
-                  Model &amp; nhận diện
+            <div style={{ display: 'grid', gap: 18 }}>
+              <div
+                style={{
+                  background: '#ffffff',
+                  border: '1px solid #dce4ee',
+                  borderRadius: 10,
+                  padding: '14px 16px',
+                }}
+              >
+                <h3 style={{ margin: '0 0 8px', fontSize: 14, fontWeight: 700, color: '#0f172a' }}>
+                  Mô hình &amp; nhận diện
                 </h3>
                 <div className="ff-setting-row">
                   <span>Model InsightFace</span>
@@ -259,8 +266,15 @@ export const KioskDrawer: React.FC<KioskDrawerProps> = ({
                 </div>
               </div>
 
-              <div>
-                <h3 style={{ margin: '0 0 10px', fontSize: 15, fontWeight: 800, color: '#ffffff' }}>
+              <div
+                style={{
+                  background: '#ffffff',
+                  border: '1px solid #dce4ee',
+                  borderRadius: 10,
+                  padding: '14px 16px',
+                }}
+              >
+                <h3 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: '#0f172a' }}>
                   Camera &amp; thông tin thiết bị
                 </h3>
                 <label
@@ -268,8 +282,8 @@ export const KioskDrawer: React.FC<KioskDrawerProps> = ({
                     display: 'grid',
                     gap: 6,
                     fontSize: 13,
-                    fontWeight: 700,
-                    color: '#9cb6c7',
+                    fontWeight: 600,
+                    color: '#475569',
                     marginBottom: 12,
                   }}
                 >
@@ -279,11 +293,11 @@ export const KioskDrawer: React.FC<KioskDrawerProps> = ({
                     value={previewFps}
                     onChange={(e) => onChangeFps(Math.max(1, Math.min(3, Number(e.target.value) || 2)))}
                     style={{
-                      padding: '9px 11px',
-                      borderRadius: 9,
-                      border: '1px solid rgba(148, 184, 206, 0.28)',
-                      background: '#081724',
-                      color: '#eef6fa',
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      border: '1px solid #c7d3e3',
+                      background: '#ffffff',
+                      color: '#0f172a',
                     }}
                   >
                     <option value={1}>1 frame/giây</option>

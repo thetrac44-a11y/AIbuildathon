@@ -149,19 +149,26 @@ export async function getKioskRecent(limit = 20): Promise<KioskRecentSummaryResp
 
 export async function scanFaceFrame(
   imageDataUrl: string,
-  livenessFrames?: string[]
+  livenessFrames?: string[],
+  requestId?: string
 ): Promise<KioskScanResponse> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 15000);
   try {
-    const bodyPayload: { image: string; liveness_frames?: string[] } = {
+    const bodyPayload: { image: string; liveness_frames?: string[]; request_id?: string } = {
       image: imageDataUrl,
     };
     if (livenessFrames && livenessFrames.length > 0) {
       bodyPayload.liveness_frames = livenessFrames;
     }
+    const headers: Record<string, string> = {};
+    if (requestId) {
+      bodyPayload.request_id = requestId;
+      headers['X-Idempotency-Key'] = requestId;
+    }
     return await kioskFetch<KioskScanResponse>('/kiosk/scan', {
       method: 'POST',
+      headers,
       body: JSON.stringify(bodyPayload),
       signal: controller.signal,
     });

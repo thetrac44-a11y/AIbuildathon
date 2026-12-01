@@ -552,8 +552,12 @@ def notify_leave_created(
     leave_type: str,
     from_date: str,
     to_date: str,
-    leave_days: int,
+    leave_days: float,
     requires_executive_approval: bool = False,
+    leave_unit: str = "full_day",
+    start_time: Optional[str] = None,
+    end_time: Optional[str] = None,
+    leave_hours: Optional[float] = None,
 ) -> List[int]:
     """Matrix A & B: Employee/Manager creates leave request."""
 
@@ -596,10 +600,19 @@ def notify_leave_created(
         unique_recipients = _unique_preserve_order(recipients, exclude=(requester_user_id,))
         exec_note = " (cần phê duyệt cấp lãnh đạo)" if requires_executive_approval else ""
         title = f"Đơn nghỉ phép mới cần duyệt (#{request_id})"
-        message = (
-            f"{requester_name} ({requester_employee_id}) vừa gửi đơn {leave_label} "
-            f"từ {from_date} đến {to_date} ({leave_days} ngày){exec_note}."
-        )
+        if leave_unit == "hourly" and start_time and end_time and leave_hours is not None:
+            hours_text = f"{int(leave_hours)}" if abs(leave_hours - round(leave_hours)) < 1e-6 else f"{leave_hours:g}"
+            days_text = f"{round(float(leave_days), 4):g}"
+            message = (
+                f"{requester_name} ({requester_employee_id}) vừa gửi đơn {leave_label} theo giờ "
+                f"ngày {from_date} ({start_time}–{end_time}, {hours_text} giờ ≈ {days_text} ngày phép){exec_note}."
+            )
+        else:
+            days_text = f"{int(round(leave_days))}" if abs(leave_days - round(leave_days)) < 1e-6 else f"{leave_days:g}"
+            message = (
+                f"{requester_name} ({requester_employee_id}) vừa gửi đơn {leave_label} "
+                f"từ {from_date} đến {to_date} ({days_text} ngày){exec_note}."
+            )
         priority = "high" if requires_executive_approval else "normal"
         return [
             {
@@ -634,6 +647,10 @@ def notify_leave_reviewed(
     from_date: str,
     to_date: str,
     decision_note: Optional[str] = None,
+    leave_unit: str = "full_day",
+    start_time: Optional[str] = None,
+    end_time: Optional[str] = None,
+    leave_hours: Optional[float] = None,
 ) -> List[int]:
     """Matrix C: Leave approved or rejected -> Requester + Department Manager if HR handled department employee's leave."""
 
@@ -642,6 +659,11 @@ def notify_leave_reviewed(
         event_type = "leave_approved" if is_approved else "leave_rejected"
         status_vn = "được phê duyệt" if is_approved else "bị từ chối"
         note_suffix = f" Ghi chú: {decision_note.strip()}." if decision_note and decision_note.strip() else ""
+        if leave_unit == "hourly" and start_time and end_time:
+            hrs = f", {leave_hours:g} giờ" if leave_hours is not None else ""
+            period_label = f"theo giờ ngày {from_date} ({start_time}–{end_time}{hrs})"
+        else:
+            period_label = f"({from_date} đến {to_date})"
 
         specs: List[Dict[str, Any]] = []
         requester_uid = resolve_employee_user_id(conn, requester_employee_id)
@@ -652,7 +674,7 @@ def notify_leave_reviewed(
                     "event_type": event_type,
                     "title": f"Đơn nghỉ phép #{request_id} đã {status_vn}",
                     "message": (
-                        f"Đơn nghỉ phép ({from_date} đến {to_date}) của bạn đã {status_vn} bởi {reviewer_name}."
+                        f"Đơn nghỉ phép {period_label} của bạn đã {status_vn} bởi {reviewer_name}."
                         f"{note_suffix}"
                     ),
                     "link_path": f"/leaves?request_id={request_id}",
@@ -681,7 +703,7 @@ def notify_leave_reviewed(
                         "event_type": event_type,
                         "title": f"HR đã xử lý đơn nghỉ phép #{request_id} thuộc phòng ban",
                         "message": (
-                            f"HR ({reviewer_name}) đã xử lý đơn nghỉ phép ({from_date} đến {to_date}) của "
+                            f"HR ({reviewer_name}) đã xử lý đơn nghỉ phép {period_label} của "
                             f"{requester_name} ({requester_employee_id}) — kết quả: {status_vn}.{note_suffix}"
                         ),
                         "link_path": f"/leaves?request_id={request_id}",

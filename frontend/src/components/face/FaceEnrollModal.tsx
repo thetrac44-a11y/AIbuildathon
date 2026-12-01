@@ -68,7 +68,7 @@ function drawPreviewFaces(
     const y = y1 * scale + offsetY;
     const boxW = (x2 - x1) * scale;
     const boxH = (y2 - y1) * scale;
-    ctx.strokeStyle = face.quality_ok ? '#68efad' : '#ffb86d';
+    ctx.strokeStyle = face.quality_ok ? '#16A34A' : '#D97706';
     ctx.fillStyle = ctx.strokeStyle;
     ctx.strokeRect(x, y, boxW, boxH);
     ctx.fillText(
@@ -466,7 +466,7 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
           {/* FaceFlow Live Bounding-Box Webcam & Captured Samples */}
           <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
             <div className="md:col-span-3 space-y-2.5">
-              <div className="relative aspect-[4/3] rounded-xl overflow-hidden bg-[#0d2732] border border-brand-border flex items-center justify-center">
+              <div className="relative aspect-[4/3] rounded-card overflow-hidden bg-slate-900 border border-brand-border flex items-center justify-center">
                 <video
                   ref={videoRef}
                   autoPlay
@@ -479,13 +479,13 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
                   className="absolute inset-0 w-full h-full pointer-events-none"
                 />
                 {!cameraReady && (
-                  <div className="p-4 text-center text-slate-300 space-y-2">
-                    <Camera className="w-7 h-7 mx-auto text-[#66e4c0]" />
+                  <div className="p-4 text-center text-slate-300 space-y-2.5">
+                    <Camera className="w-7 h-7 mx-auto text-brand-cyan" />
                     <p>{cameraError || 'Đang mở webcam của HR...'}</p>
                     <button
                       type="button"
                       onClick={() => void startCamera(selectedCam || undefined)}
-                      className="px-3 py-1.5 rounded-lg bg-[#126b60] text-white font-semibold"
+                      className="px-3.5 py-1.5 rounded-control bg-brand-blue text-white font-semibold hover:bg-blue-700 transition-colors"
                     >
                       Thử mở lại camera
                     </button>
@@ -501,7 +501,7 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
                       setSelectedCam(e.target.value);
                       void startCamera(e.target.value);
                     }}
-                    className="px-2.5 py-1.5 rounded-lg border border-brand-border bg-white text-xs max-w-[180px]"
+                    className="h-9 px-2.5 rounded-control border border-brand-border bg-white text-xs max-w-[180px]"
                   >
                     {devices.map((d) => (
                       <option key={d.deviceId} value={d.deviceId}>
@@ -518,7 +518,7 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
                     type="button"
                     disabled={!cameraReady || capturing || autoCapturing || frames.length >= TARGET_SAMPLES}
                     onClick={() => void handleAutoCapture4()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#126b60] text-white font-semibold hover:bg-[#0e584f] disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-control bg-brand-blue text-white font-semibold hover:bg-blue-700 disabled:opacity-50 transition-colors"
                   >
                     {autoCapturing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
                     {autoCapturing ? 'Đang tự động chụp...' : `Tự động chụp ${TARGET_SAMPLES} mẫu`}
@@ -528,7 +528,7 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
                     type="button"
                     disabled={!cameraReady || capturing || autoCapturing || frames.length >= MAX_SAMPLES}
                     onClick={() => void handleCaptureSample()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-navy text-white font-semibold hover:bg-slate-800 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-control bg-brand-navy text-white font-semibold hover:bg-brand-navy-light disabled:opacity-50 transition-colors"
                   >
                     {capturing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
                     Chụp mẫu ({frames.length}/{MAX_SAMPLES})
@@ -539,7 +539,7 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
             </div>
 
             {/* Samples & FaceFlow Progress Bar Panel */}
-            <div className="md:col-span-2 rounded-xl border border-brand-border bg-slate-50 p-3.5 flex flex-col justify-between">
+            <div className="md:col-span-2 rounded-card border border-brand-border bg-brand-bg p-3.5 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="font-bold text-slate-800">
@@ -549,7 +549,7 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setFrames([])}
-                      className="text-[11px] text-rose-600 hover:underline inline-flex items-center gap-1"
+                      className="text-[11px] text-brand-red hover:underline inline-flex items-center gap-1"
                     >
                       <Trash2 className="w-3 h-3" /> Chụp lại
                     </button>
@@ -559,7 +559,7 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
                 {/* FaceFlow progress bar */}
                 <div className="h-2 rounded-full bg-slate-200 overflow-hidden mb-1.5">
                   <div
-                    className="h-full bg-[#126b60] transition-all duration-300"
+                    className="h-full bg-brand-blue transition-all duration-300"
                     style={{ width: `${progressPct}%` }}
                   />
                 </div>

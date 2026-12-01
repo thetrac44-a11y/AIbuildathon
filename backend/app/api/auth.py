@@ -57,8 +57,8 @@ def _build_profile_response(conn: sqlite3.Connection, user: AuthenticatedUser) -
         """,
         (user.employee_id,),
     ).fetchone()
-    used_days = float(used_row["used_days"]) if used_row else 0.0
-    remaining_days = max(0.0, round(user.annual_leave_balance - used_days, 2))
+    used_days = round(float(used_row["used_days"]), 4) if used_row else 0.0
+    remaining_days = max(0.0, round(user.annual_leave_balance - used_days, 4))
 
     screens = build_screens(settings.allow_manager_employee_read)
     user_perms = set(user.permissions)

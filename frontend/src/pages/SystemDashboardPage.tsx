@@ -17,6 +17,8 @@ import { ColumnDef, DataTable } from '../components/ui/DataTable';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+import { PageHeader } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
 
 interface SystemDashboardPayload {
   scope: string;
@@ -106,31 +108,27 @@ export const SystemDashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-brand-navy/10 text-brand-navy flex items-center justify-center">
-            <ServerCog className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-lg font-bold text-slate-900">System Dashboard – Quản trị kỹ thuật</h2>
-              <StatusBadge label={data.health === 'healthy' ? 'Hệ thống ổn định' : data.health} variant="approved" />
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              CSDL đang kết nối: <strong className="text-slate-700">{data.database_engine}</strong> · Tách bạch hoàn toàn quản trị kỹ thuật khỏi dữ liệu nghiệp vụ HR.
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={loadData}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-brand-border bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Làm mới
-        </button>
-      </div>
+      <PageHeader
+        title="System Dashboard – Quản trị kỹ thuật"
+        subtitle={`CSDL đang kết nối: ${data.database_engine} · Tách bạch hoàn toàn quản trị kỹ thuật khỏi dữ liệu nghiệp vụ HR.`}
+        badge={
+          <StatusBadge
+            label={data.health === 'healthy' ? 'Hệ thống ổn định' : data.health}
+            variant="approved"
+          />
+        }
+        actions={
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={loadData}
+            disabled={loading}
+            leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />}
+          >
+            Làm mới
+          </Button>
+        }
+      />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         <KpiCard

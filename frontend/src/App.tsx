@@ -2,7 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { getDefaultHomePath, hasPermission } from './config/navigation';
+import { getDefaultHomePath, hasAnyPermission, hasPermission } from './config/navigation';
 import { AppShell } from './components/layout/AppShell';
 import { RouteGuard } from './components/layout/RouteGuard';
 import { LoadingSkeleton } from './components/ui/LoadingSkeleton';
@@ -15,6 +15,9 @@ import { ResetPasswordPage } from './pages/ResetPasswordPage';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const AttendancePage = lazy(() => import('./pages/AttendancePage').then((m) => ({ default: m.AttendancePage })));
+const AttendanceReviewAuditPage = lazy(() =>
+  import('./pages/AttendanceReviewAuditPage').then((m) => ({ default: m.AttendanceReviewAuditPage }))
+);
 const LeavesPage = lazy(() => import('./pages/LeavesPage').then((m) => ({ default: m.LeavesPage })));
 const AnomaliesPage = lazy(() => import('./pages/AnomaliesPage').then((m) => ({ default: m.AnomaliesPage })));
 const AssistantPage = lazy(() => import('./pages/AssistantPage').then((m) => ({ default: m.AssistantPage })));
@@ -119,6 +122,17 @@ export const AppRoutes: React.FC = () => {
               <RouteGuard screenId="attendance">
                 <AttendancePage />
               </RouteGuard>
+            }
+          />
+          <Route
+            path="/attendance/audit"
+            element={
+              hasAnyPermission(user, ['anomaly.review', 'audit.read', 'audit.read.business', 'anomaly.read.all']) &&
+              user.role !== 'employee' ? (
+                <AttendanceReviewAuditPage />
+              ) : (
+                <Navigate to={defaultHome} replace />
+              )
             }
           />
           <Route

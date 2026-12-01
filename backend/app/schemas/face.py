@@ -54,6 +54,12 @@ class KioskScanRequest(BaseModel):
         max_length=6,
         description="Chuỗi 3–6 khung hình liên tiếp (base64 data URL) phục vụ xác minh Liveness Detection.",
     )
+    request_id: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="Khóa định danh idempotency của request quét để chống ghi trùng khi retry.",
+    )
 
     @field_validator("liveness_frames")
     @classmethod
@@ -113,3 +119,13 @@ class FaceScanOutcomeResponse(BaseModel):
     )
     cooldown_seconds: int = 0
     server_time: str
+    timezone: Optional[str] = None
+    review_status: Optional[str] = "none"
+    needs_hr_review: bool = False
+    work_classification: Optional[str] = None
+    warnings: List[Dict[str, Any]] = Field(default_factory=list)
+    warning_rule_codes: List[str] = Field(default_factory=list)
+    has_warnings: bool = False
+    warning_evaluation_status: Optional[str] = None
+    idempotent_replay: bool = False
+    request_id: Optional[str] = None

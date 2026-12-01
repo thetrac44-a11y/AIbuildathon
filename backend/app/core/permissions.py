@@ -189,6 +189,11 @@ DEFAULT_SYSTEM_SETTINGS: List[Tuple[str, str, str, str, str]] = [
     ("kiosk.duplicate_profile_threshold", "kiosk", "0.55", "number", "Ngưỡng phát hiện khuôn mặt trùng với hồ sơ nhân viên khác khi đăng ký"),
     ("workflow.executive_approval_enabled", "workflow", "true", "boolean", "Cho phép Cấp lãnh đạo phê duyệt các đơn đánh dấu requires_executive_approval = true"),
     ("security.audit_retention_days", "security", "365", "integer", "Số ngày lưu giữ nhật ký kiểm toán activity_logs và query_audit_log"),
+    ("evidence.capture_policy", "evidence", "special_cases", "string", "Chính sách lưu ảnh bằng chứng chấm công: disabled / special_cases (mặc định: R1–R8, ngày nghỉ, ngoại lệ) / always"),
+    ("evidence.storage_bucket", "evidence", "attendance-evidence", "string", "Tên bucket riêng tư trên Supabase Storage lưu ảnh bằng chứng chấm công"),
+    ("evidence.retention_days", "evidence", "90", "integer", "Số ngày lưu giữ ảnh bằng chứng chấm công trước khi tự động xóa an toàn"),
+    ("evidence.signed_url_ttl_seconds", "evidence", "120", "integer", "Thời hạn hiệu lực (giây) của Signed URL xem ảnh bằng chứng chấm công"),
+    ("evidence.max_file_bytes", "evidence", "1048576", "integer", "Dung lượng tối đa (bytes) cho mỗi ảnh bằng chứng chấm công"),
 ]
 
 DEFAULT_KIOSK_DEVICES: List[Tuple[str, str, str, str, int]] = [

@@ -17,6 +17,8 @@ import { ColumnDef, DataTable } from '../components/ui/DataTable';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+import { Card, PageHeader } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
 
 interface DeptCompareRow {
   department_id: string;
@@ -118,28 +120,21 @@ export const DepartmentAnalyticsPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-brand-blue/10 text-brand-blue flex items-center justify-center">
-            <BarChart3 className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">Phân tích &amp; So sánh Phòng ban</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Góc nhìn Ban Điều hành: so sánh tỷ lệ đi muộn, nghỉ phép, vắng mặt, cảnh báo R1–R8 và xu hướng nhiều kỳ ({selectedPeriod}).
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={loadData}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-brand-border bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Làm mới
-        </button>
-      </div>
+      <PageHeader
+        title="Phân tích & So sánh Phòng ban"
+        subtitle={`Góc nhìn Ban Điều hành: so sánh tỷ lệ đi muộn, nghỉ phép, vắng mặt, cảnh báo R1–R8 và xu hướng nhiều kỳ (${selectedPeriod}).`}
+        actions={
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={loadData}
+            disabled={loading}
+            leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />}
+          >
+            Làm mới
+          </Button>
+        }
+      />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard
@@ -147,67 +142,67 @@ export const DepartmentAnalyticsPage: React.FC = () => {
           value={data.kpis.total_employees}
           subtitle={`${data.department_chart.length} phòng ban hoạt động`}
           tone="blue"
-          icon={<Users className="w-5 h-5" />}
+          icon={<Users className="w-4 h-4" />}
         />
         <KpiCard
           title="Tỷ lệ đi làm đúng giờ"
           value={`${data.kpis.on_time_rate}%`}
           subtitle={`Đi muộn chung: ${data.kpis.late_rate}%`}
-          tone="teal"
-          icon={<TrendingUp className="w-5 h-5" />}
+          tone="green"
+          icon={<TrendingUp className="w-4 h-4" />}
         />
         <KpiCard
           title="Phòng đi muộn cao nhất"
           value={highestLate ? highestLate.department_name : '—'}
-          subtitle={highestLate ? `${highestLate.late_rate}% (${highestLate.late_days} lượt)` : ''}
+          subtitle={highestLate ? `${highestLate.late_rate}% (${highestLate.late_days} lượt)` : 'Chưa có dữ liệu'}
           tone="amber"
-          icon={<BarChart3 className="w-5 h-5" />}
+          icon={<BarChart3 className="w-4 h-4" />}
         />
         <KpiCard
           title="Cảnh báo R1-R8 đang mở"
           value={data.kpis.open_anomalies}
           subtitle={`${data.kpis.high_anomalies} mức cao · ${data.kpis.absent_days} ngày vắng`}
           tone="red"
-          icon={<AlertTriangle className="w-5 h-5" />}
+          icon={<AlertTriangle className="w-4 h-4" />}
         />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-900">So sánh tỷ lệ đi muộn &amp; nghỉ phép theo phòng</h3>
+        <Card>
+          <h3 className="text-sm font-semibold text-slate-900">So sánh tỷ lệ đi muộn &amp; nghỉ phép theo phòng</h3>
           <p className="text-xs text-slate-500 mb-3">Kỳ {selectedPeriod}</p>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={data.department_chart}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E4EAF2" />
-                <XAxis dataKey="department_name" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#475569' }} unit="%" />
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                <XAxis dataKey="department_name" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={{ stroke: '#E2E8F0' }} tickLine={false} />
+                <YAxis tick={{ fontSize: 11, fill: '#64748B' }} unit="%" axisLine={false} tickLine={false} />
                 <Tooltip />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
                 <Bar dataKey="late_rate" name="Tỷ lệ đi muộn (%)" fill="#2563EB" radius={[5, 5, 0, 0]} />
-                <Bar dataKey="leave_rate" name="Tỷ lệ nghỉ phép (%)" fill="#0F9D9A" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="leave_rate" name="Tỷ lệ nghỉ phép (%)" fill="#06B6D4" radius={[5, 5, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
-        </div>
+        </Card>
 
-        <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-900">Xu hướng tỷ lệ đi muộn theo tháng</h3>
+        <Card>
+          <h3 className="text-sm font-semibold text-slate-900">Xu hướng tỷ lệ đi muộn theo tháng</h3>
           <p className="text-xs text-slate-500 mb-3">Dữ liệu lịch sử toàn công ty</p>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={data.monthly_trend ?? []}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E4EAF2" />
-                <XAxis dataKey="period" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#475569' }} unit="%" />
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                <XAxis dataKey="period" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={{ stroke: '#E2E8F0' }} tickLine={false} />
+                <YAxis tick={{ fontSize: 11, fill: '#64748B' }} unit="%" axisLine={false} tickLine={false} />
                 <Tooltip />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar dataKey="late_rate" name="Tỷ lệ đi muộn (%)" fill="#B45309" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="late_rate" name="Tỷ lệ đi muộn (%)" fill="#D97706" radius={[5, 5, 0, 0]} />
                 <Bar dataKey="leave_rate" name="Tỷ lệ nghỉ phép (%)" fill="#2563EB" radius={[5, 5, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
-        </div>
+        </Card>
       </div>
 
       <div className="space-y-2.5">

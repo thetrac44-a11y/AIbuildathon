@@ -20,6 +20,7 @@ import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { Alert, Button, Card, PageHeader, Toggle } from '../components/ui';
 
 interface KioskDeviceRow {
   kiosk_device_id: string;
@@ -284,72 +285,62 @@ export const KioskDevicesPage: React.FC<{ initialTab?: 'devices' | 'config' }> =
 
   return (
     <div className="space-y-5">
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-brand-navy/10 text-brand-navy flex items-center justify-center">
-            <Camera className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">Face Kiosk – Thiết bị &amp; Cấu hình kỹ thuật</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Cấp mã ghép nối một lần cho website Kiosk độc lập (cổng 5174), quản lý phiên thiết bị và cấu hình ngưỡng InsightFace / khung giờ tự động chấm công.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void loadData()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-brand-border bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Làm mới
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('devices')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold ${
-              tab === 'devices' ? 'bg-brand-navy text-white' : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            <Camera className="w-3.5 h-3.5" /> Thiết bị ({devices.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('config')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold ${
-              tab === 'config' ? 'bg-brand-navy text-white' : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" /> Cấu hình Kiosk
-          </button>
-          {tab === 'devices' ? (
-            <button
-              type="button"
-              onClick={() => setModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-blue text-white text-xs font-semibold hover:bg-blue-700"
+      <PageHeader
+        icon={<Camera className="w-5 h-5" />}
+        title="Face Kiosk – Thiết bị & Cấu hình kỹ thuật"
+        description="Cấp mã ghép nối một lần cho website Kiosk độc lập (cổng 5174), quản lý phiên thiết bị và cấu hình ngưỡng InsightFace / khung giờ tự động chấm công."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={() => void loadData()}
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
             >
-              <Plus className="w-4 h-4" /> Thêm thiết bị
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleSaveConfig()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-blue text-white text-xs font-semibold hover:bg-blue-700"
-            >
-              <Save className="w-4 h-4" /> Lưu cấu hình
-            </button>
-          )}
-        </div>
-      </div>
+              Làm mới
+            </Button>
+            <div className="inline-flex items-center rounded-control border border-brand-border bg-slate-100/80 p-0.5">
+              <button
+                type="button"
+                onClick={() => setTab('devices')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                  tab === 'devices'
+                    ? 'bg-white text-brand-navy shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Camera className="w-3.5 h-3.5" /> Thiết bị ({devices.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('config')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                  tab === 'config'
+                    ? 'bg-white text-brand-navy shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" /> Cấu hình Kiosk
+              </button>
+            </div>
+            {tab === 'devices' ? (
+              <Button variant="primary" size="md" leftIcon={<Plus className="w-4 h-4" />} onClick={() => setModalOpen(true)}>
+                Thêm thiết bị
+              </Button>
+            ) : (
+              <Button variant="primary" size="md" leftIcon={<Save className="w-4 h-4" />} onClick={() => void handleSaveConfig()}>
+                Lưu cấu hình
+              </Button>
+            )}
+          </div>
+        }
+      />
 
       {engine && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 flex items-center gap-2">
-          <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
-          <span>
-            <strong>InsightFace ({engine.model_name} · {engine.embedding_dimension}d · {engine.onnx_provider}):</strong>{' '}
-            {engine.ready ? 'Sẵn sàng' : engine.error || 'Chưa tải model'} · {engine.liveness_note}
-          </span>
-        </div>
+        <Alert variant="warning" icon={<ShieldAlert className="w-4 h-4" />}>
+          <strong>InsightFace ({engine.model_name} · {engine.embedding_dimension}d · {engine.onnx_provider}):</strong>{' '}
+          {engine.ready ? 'Sẵn sàng' : engine.error || 'Chưa tải model'} · {engine.liveness_note}
+        </Alert>
       )}
 
       {loading && <LoadingSkeleton rows={4} />}
@@ -358,21 +349,38 @@ export const KioskDevicesPage: React.FC<{ initialTab?: 'devices' | 'config' }> =
         <DataTable columns={columns} data={devices} rowKey={(r) => r.kiosk_device_id} emptyTitle="Chưa có thiết bị Kiosk" />
       )}
       {!loading && !error && tab === 'config' && (
-        <div className="rounded-card border border-brand-border bg-white divide-y divide-brand-border shadow-sm">
-          {settings.map((s) => (
-            <div key={s.setting_key} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-mono font-semibold text-slate-900">{s.setting_key}</p>
-                <p className="text-[11px] text-slate-500 mt-0.5">{s.description}</p>
+        <Card padding="none" className="divide-y divide-brand-border overflow-hidden">
+          {settings.map((s) => {
+            const val = draft[s.setting_key] ?? '';
+            const isBool = val === 'true' || val === 'false';
+            return (
+              <div key={s.setting_key} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/40 transition-colors">
+                <div>
+                  <p className="text-xs font-mono font-semibold text-slate-900">{s.setting_key}</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">{s.description}</p>
+                </div>
+                {isBool ? (
+                  <div className="flex items-center gap-2.5 sm:justify-end">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {val === 'true' ? 'Đang bật' : 'Đang tắt'}
+                    </span>
+                    <Toggle
+                      checked={val === 'true'}
+                      onChange={(checked) => setDraft({ ...draft, [s.setting_key]: checked ? 'true' : 'false' })}
+                      aria-label={s.setting_key}
+                    />
+                  </div>
+                ) : (
+                  <input
+                    value={val}
+                    onChange={(e) => setDraft({ ...draft, [s.setting_key]: e.target.value })}
+                    className="sm:w-64 h-9 px-3 text-xs rounded-control border border-brand-border bg-white font-mono text-slate-900 focus:outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/15"
+                  />
+                )}
               </div>
-              <input
-                value={draft[s.setting_key] ?? ''}
-                onChange={(e) => setDraft({ ...draft, [s.setting_key]: e.target.value })}
-                className="sm:w-64 px-3 py-1.5 text-xs rounded-lg border border-brand-border font-mono"
-              />
-            </div>
-          ))}
-        </div>
+            );
+          })}
+        </Card>
       )}
 
       {/* Add Device Modal */}

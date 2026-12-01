@@ -1,19 +1,27 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Pencil, RefreshCw, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { AlertTriangle, Camera, Eye, Lock, RefreshCw, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { hasPermission } from '../config/navigation';
 import { apiFetch, ApiError } from '../lib/api';
-import { PermissionGuard } from '../components/layout/PermissionGuard';
+import { formatPeriodLabel } from '../utils/periods';
+import { AttendanceReviewTabs } from '../components/attendance/AttendanceReviewTabs';
+import {
+  AttendanceEvidenceItem,
+  EvidenceStatusBadge,
+  EvidenceViewerSection,
+} from '../components/attendance/EvidenceDetailModal';
 import { FilterBar } from '../components/ui/FilterBar';
 import { DataTable, ColumnDef } from '../components/ui/DataTable';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+import { PageHeader } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
 
 const SOURCE_LABELS: Record<string, string> = {
   face_kiosk: 'Face Kiosk',
   excel_import: 'Excel / CSV',
-  hr_adjusted: 'HR điều chỉnh',
+  hr_adjusted: 'HR điều chỉnh (cũ)',
   manual: 'Thủ công',
   biometric: 'Sinh trắc học cũ',
   leave_system: 'Hệ thống nghỉ phép',
@@ -37,6 +45,25 @@ interface AttendanceRow {
   is_late: number;
   status: string;
   source: string;
+  evidence_status?: 'available' | 'none' | 'failed' | 'expired' | string;
+  evidence_count?: number;
+  anomaly_count?: number;
+}
+
+interface LinkedAnomalySummary {
+  anomaly_id: number;
+  rule_code: string;
+  anomaly_type: string;
+  severity: 'high' | 'medium' | 'low';
+  period: string;
+  explanation: string;
+  workflow_status?: string;
+}
+
+interface AttendanceEvidenceDetailResponse {
+  attendance: AttendanceRow & { is_immutable?: boolean };
+  evidence: AttendanceEvidenceItem[];
+  anomalies: LinkedAnomalySummary[];
 }
 
 interface AttendanceResponse {
@@ -59,65 +86,51 @@ function renderAttendanceBadge(row: AttendanceRow) {
 }
 
 export const AttendancePage: React.FC = () => {
-  const { user, selectedPeriod, showToast } = useAuth();
-  const canAdjustAttendance = hasPermission(user, 'attendance.adjust') && user?.role === 'hr';
+  const { user, selectedPeriod } = useAuth();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [resp, setResp] = useState<AttendanceResponse | null>(null);
   const [selectedRow, setSelectedRow] = useState<AttendanceRow | null>(null);
-  const [adjCheckIn, setAdjCheckIn] = useState('');
-  const [adjCheckOut, setAdjCheckOut] = useState('');
-  const [adjStatus, setAdjStatus] = useState('present');
-  const [adjReason, setAdjReason] = useState('');
-  const [savingAdj, setSavingAdj] = useState(false);
+  const [detailData, setDetailData] = useState<AttendanceEvidenceDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+
+  const loadEvidenceDetail = useCallback(async (recordId: number) => {
+    setDetailLoading(true);
+    setDetailError(null);
+    try {
+      const data = await apiFetch<AttendanceEvidenceDetailResponse>(
+        `/attendance/${recordId}/evidence`
+      );
+      setDetailData(data);
+    } catch (err) {
+      setDetailData(null);
+      setDetailError(
+        err instanceof ApiError
+          ? err.message
+          : 'Không thể tải thông tin bằng chứng chấm công.'
+      );
+    } finally {
+      setDetailLoading(false);
+    }
+  }, []);
 
   const openDetailDrawer = (row: AttendanceRow) => {
     setSelectedRow(row);
-    setAdjCheckIn(row.check_in ?? '');
-    setAdjCheckOut(row.check_out ?? '');
-    setAdjStatus(row.status);
-    setAdjReason('');
-  };
-
-  const handleAdjustSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedRow) return;
-    if (adjReason.trim().length < 3) {
-      showToast('Vui lòng nhập lý do điều chỉnh chấm công (tối thiểu 3 ký tự).', 'error');
-      return;
-    }
-    setSavingAdj(true);
-    try {
-      const updated = await apiFetch<{ status: string; record: AttendanceRow }>(
-        `/attendance/${selectedRow.id}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({
-            check_in: adjCheckIn.trim(),
-            check_out: adjCheckOut.trim(),
-            status: adjStatus,
-            reason: adjReason.trim(),
-          }),
-        }
-      );
-      showToast(`Đã điều chỉnh ngày công ${selectedRow.work_date} (${selectedRow.employee_id}).`, 'success');
-      setSelectedRow(updated.record);
-      setAdjReason('');
-      loadData();
-    } catch (err) {
-      showToast(err instanceof ApiError ? err.message : 'Điều chỉnh chấm công thất bại.', 'error');
-    } finally {
-      setSavingAdj(false);
-    }
+    setDetailData(null);
+    void loadEvidenceDetail(row.id);
   };
 
   const loadData = useCallback(async () => {
+    const reqId = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
+    setResp(null);
     try {
       const qs = new URLSearchParams({
         period: selectedPeriod,
@@ -128,56 +141,141 @@ export const AttendancePage: React.FC = () => {
       if (sourceFilter !== 'all') qs.set('source', sourceFilter);
       if (search.trim()) qs.set('search', search.trim());
       const data = await apiFetch<AttendanceResponse>(`/attendance?${qs.toString()}`);
+      if (reqId !== reqSeqRef.current) return;
       setResp(data);
     } catch (err) {
+      if (reqId !== reqSeqRef.current) return;
+      setResp(null);
       setError(err instanceof ApiError ? err.message : 'Không thể tải dữ liệu chấm công.');
     } finally {
-      setLoading(false);
+      if (reqId === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [selectedPeriod, statusFilter, sourceFilter, search, page]);
 
   useEffect(() => {
     setPage(1);
+    setSelectedRow(null);
+    setDetailData(null);
   }, [selectedPeriod, statusFilter, sourceFilter, search]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
+  // Compact column layout eliminates desktop horizontal overflow while preserving every field
   const columns: ColumnDef<AttendanceRow>[] = [
-    { key: 'employee_id', header: 'Mã NV' },
     ...(user?.role !== 'employee'
       ? [
-          { key: 'full_name', header: 'Họ và tên' },
-          { key: 'department_name', header: 'Phòng ban' },
+          {
+            key: 'employee',
+            header: 'Nhân viên',
+            render: (r: AttendanceRow) => (
+              <div className="min-w-[150px]">
+                <p className="font-semibold text-slate-900 leading-tight">{r.full_name}</p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  <span className="font-mono">{r.employee_id}</span> · {r.department_name}
+                </p>
+              </div>
+            ),
+          },
         ]
-      : []),
-    { key: 'work_date', header: 'Ngày làm' },
-    { key: 'check_in', header: 'Giờ vào', render: (r) => (r.check_in ? r.check_in.slice(11) : '—') },
-    { key: 'check_out', header: 'Giờ ra', render: (r) => (r.check_out ? r.check_out.slice(11) : '—') },
-    { key: 'work_hours', header: 'Giờ công', render: (r) => `${r.work_hours}h` },
+      : [{ key: 'employee_id', header: 'Mã NV' }]),
+    {
+      key: 'work_date',
+      header: 'Ngày làm',
+      render: (r) => <span className="font-mono font-medium text-slate-800">{r.work_date}</span>,
+    },
+    {
+      key: 'check_in',
+      header: 'Giờ vào',
+      render: (r) => (
+        <span className="font-mono text-slate-700">{r.check_in ? r.check_in.slice(11, 19) : '—'}</span>
+      ),
+    },
+    {
+      key: 'check_out',
+      header: 'Giờ ra',
+      render: (r) => (
+        <span className="font-mono text-slate-700">{r.check_out ? r.check_out.slice(11, 19) : '—'}</span>
+      ),
+    },
+    {
+      key: 'work_hours',
+      header: 'Giờ công',
+      render: (r) => <span className="font-semibold text-slate-900">{r.work_hours}h</span>,
+    },
     { key: 'status', header: 'Trạng thái', render: renderAttendanceBadge },
+    {
+      key: 'evidence',
+      header: 'Bằng chứng',
+      render: (r) => (
+        <div className="flex items-center gap-1.5">
+          <EvidenceStatusBadge status={r.evidence_status} count={r.evidence_count} />
+          {r.anomaly_count && r.anomaly_count > 0 ? (
+            <span
+              title={`${r.anomaly_count} cảnh báo R1–R8 trong kỳ`}
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10.5px] font-semibold text-amber-800"
+            >
+              <AlertTriangle className="w-3 h-3" />
+              {r.anomaly_count}
+            </span>
+          ) : null}
+        </div>
+      ),
+    },
     {
       key: 'source',
       header: 'Nguồn',
-      render: (r) =>
-        r.source === 'face_kiosk' ? (
-          <StatusBadge label="Face Kiosk" variant="info" />
-        ) : (
-          <span className="text-xs text-slate-600">{formatAttendanceSource(r.source)}</span>
-        ),
+      render: (r) => (
+        <div className="flex items-center justify-between gap-2">
+          {r.source === 'face_kiosk' ? (
+            <StatusBadge label="Face Kiosk" variant="info" showDot={false} />
+          ) : (
+            <span className="text-xs text-slate-600">{formatAttendanceSource(r.source)}</span>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              openDetailDrawer(r);
+            }}
+            aria-label={`Xem chi tiết chấm công ngày ${r.work_date}`}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-blue hover:underline"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Chi tiết</span>
+          </button>
+        </div>
+      ),
     },
   ];
 
   return (
-    <div className="space-y-4">
-      <div className="text-xs text-slate-500">
-        Quy chuẩn chấm công: <strong>08:30–17:30</strong>, nghỉ trưa 1 giờ (8h/ngày), ân hạn đi muộn{' '}
-        <strong>5 phút</strong>.{' '}
-        {canAdjustAttendance
-          ? 'HR có thể nhấp vào dòng chấm công nhân viên khác để điều chỉnh nghiệp vụ có lý do và audit.'
-          : 'Đây là lịch sử dữ liệu ghi nhận (chỉ đọc).'}
-      </div>
+    <div className="space-y-5">
+      <AttendanceReviewTabs activeTab="attendance" />
+
+      <PageHeader
+        title={`Lịch sử chấm công — ${formatPeriodLabel(selectedPeriod)}`}
+        subtitle="Quy chuẩn ca 08:30–17:30, nghỉ trưa 1 giờ (8h/ngày), ân hạn 5 phút. Nhấp từng dòng để xem bằng chứng xác minh & cảnh báo R1–R8."
+        badge={
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 border border-brand-border text-[11px] font-medium text-slate-600">
+            <Lock className="w-3 h-3 text-slate-500" />
+            Bản ghi chấm công gốc bất biến (chỉ đọc)
+          </span>
+        }
+        actions={
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => void loadData()}
+            leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />}
+          >
+            Làm mới
+          </Button>
+        }
+      />
 
       <FilterBar
         searchPlaceholder="Tìm mã NV hoặc họ tên..."
@@ -195,29 +293,19 @@ export const AttendancePage: React.FC = () => {
           { value: 'absent', label: 'Vắng mặt' },
         ]}
         actions={
-          <div className="flex items-center gap-2">
-            <select
-              aria-label="Lọc nguồn chấm công"
-              value={sourceFilter}
-              onChange={(e) => setSourceFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-lg border border-brand-border bg-white text-xs text-slate-700"
-            >
-              <option value="all">Tất cả nguồn</option>
-              <option value="face_kiosk">Face Kiosk</option>
-              <option value="excel_import">Excel / CSV</option>
-              <option value="hr_adjusted">HR điều chỉnh</option>
-              <option value="manual">Thủ công</option>
-              <option value="biometric">Sinh trắc học cũ</option>
-              <option value="leave_system">Hệ thống nghỉ phép</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => void loadData()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-brand-border bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Làm mới
-            </button>
-          </div>
+          <select
+            aria-label="Lọc nguồn chấm công"
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            className="h-9 px-3 rounded-control border border-brand-border bg-slate-50/70 text-xs font-medium text-slate-700 hover:border-slate-300 focus:bg-white focus:outline-none focus:border-brand-blue"
+          >
+            <option value="all">Tất cả nguồn</option>
+            <option value="face_kiosk">Face Kiosk</option>
+            <option value="excel_import">Excel / CSV</option>
+            <option value="manual">Thủ công</option>
+            <option value="biometric">Sinh trắc học cũ</option>
+            <option value="leave_system">Hệ thống nghỉ phép</option>
+          </select>
         }
       />
 
@@ -230,6 +318,16 @@ export const AttendancePage: React.FC = () => {
           data={resp?.items ?? []}
           rowKey={(r) => String(r.id)}
           onRowClick={openDetailDrawer}
+          emptyTitle={
+            search.trim() || statusFilter !== 'all' || sourceFilter !== 'all'
+              ? `Không tìm thấy bản ghi chấm công phù hợp trong ${formatPeriodLabel(selectedPeriod)}`
+              : `Chưa có dữ liệu chấm công trong ${formatPeriodLabel(selectedPeriod)}`
+          }
+          emptyDescription={
+            search.trim() || statusFilter !== 'all' || sourceFilter !== 'all'
+              ? 'Hãy thử thay đổi bộ lọc trạng thái, nguồn chấm công hoặc từ khóa tìm kiếm.'
+              : 'Tháng này chưa ghi nhận bản ghi chấm công nào. Bạn có thể chọn các tháng trước trong bộ lọc kỳ tháng để xem dữ liệu lịch sử.'
+          }
           pagination={
             resp
               ? {
@@ -243,127 +341,148 @@ export const AttendancePage: React.FC = () => {
         />
       )}
 
-      {/* Detail Drawer */}
+      {/* Read-Only Attendance & Evidence Detail Drawer (STRICTLY NO EDIT FORM!) */}
       {selectedRow && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
-          <div className="w-full max-w-md bg-white h-full shadow-2xl p-6 overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-brand-border pb-3">
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Chi tiết chấm công và bằng chứng"
+          onClick={() => setSelectedRow(null)}
+        >
+          <div
+            data-testid="attendance-evidence-drawer"
+            onClick={(e) => e.stopPropagation()}
+            className="animate-ui-enter w-full max-w-lg bg-white h-full border-l border-brand-border shadow-popover flex flex-col"
+          >
+            <div className="px-6 py-4 border-b border-brand-border flex items-start justify-between gap-3 shrink-0">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-sm font-semibold text-slate-900">
                   Chi tiết ngày công {selectedRow.work_date}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  {selectedRow.employee_id} · {selectedRow.full_name}
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {selectedRow.employee_id} · {selectedRow.full_name} ({selectedRow.department_name})
                 </p>
               </div>
               <button
                 type="button"
+                aria-label="Đóng chi tiết ngày công"
                 onClick={() => setSelectedRow(null)}
-                className="p-1.5 rounded-lg hover:bg-slate-100"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <dl className="mt-4 space-y-3 text-xs">
-              <div className="flex justify-between py-1.5 border-b border-brand-border">
-                <dt className="text-slate-500">Phòng ban</dt>
-                <dd className="font-semibold">{selectedRow.department_name}</dd>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-brand-border">
-                <dt className="text-slate-500">Giờ vào</dt>
-                <dd className="font-mono">{selectedRow.check_in ?? 'Thiếu dữ liệu'}</dd>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-brand-border">
-                <dt className="text-slate-500">Giờ ra</dt>
-                <dd className="font-mono">{selectedRow.check_out ?? 'Thiếu dữ liệu'}</dd>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-brand-border">
-                <dt className="text-slate-500">Giờ công tính được</dt>
-                <dd className="font-bold text-brand-blue">{selectedRow.work_hours} giờ</dd>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-brand-border">
-                <dt className="text-slate-500">Số phút đi muộn (&gt;5p)</dt>
-                <dd className="font-semibold">{selectedRow.late_minutes} phút</dd>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-brand-border">
-                <dt className="text-slate-500">Trạng thái</dt>
-                <dd>{renderAttendanceBadge(selectedRow)}</dd>
-              </div>
-              <div className="flex justify-between py-1.5">
-                <dt className="text-slate-500">Nguồn dữ liệu</dt>
-                <dd className="font-medium">{selectedRow.source}</dd>
-              </div>
-            </dl>
 
-            <PermissionGuard permission="attendance.adjust" roles={['hr']}>
-              {selectedRow.employee_id !== user?.employee_id ? (
-                <form
-                  onSubmit={handleAdjustSubmit}
-                  className="mt-6 pt-5 border-t border-brand-border space-y-3 text-xs"
-                >
-                  <div className="flex items-center gap-1.5 font-bold text-slate-900">
-                    <Pencil className="w-3.5 h-3.5 text-brand-blue" />
-                    <span>Điều chỉnh chấm công nghiệp vụ (HR)</span>
+            <div className="p-6 overflow-y-auto flex-1 space-y-5">
+              <div className="rounded-control border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex items-start gap-2.5 text-[11px] text-slate-600">
+                <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Dữ liệu chấm công gốc bất biến:</strong> không thể sửa giờ vào/ra hoặc ghi
+                  đè bản ghi gốc. Mọi xác minh được thực hiện qua quy trình Xem xét bất thường &amp;
+                  Giải trình.
+                </span>
+              </div>
+
+              {/* Compact 4-Tile Attendance Metrics */}
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-control border border-brand-border bg-slate-50/70 p-3">
+                  <span className="text-[11px] text-slate-500 block">Giờ vào gốc (Check-in)</span>
+                  <span className="mt-1 block font-mono text-sm font-semibold text-slate-900">
+                    {selectedRow.check_in ? selectedRow.check_in.slice(11, 19) : 'Chưa ghi nhận'}
+                  </span>
+                </div>
+                <div className="rounded-control border border-brand-border bg-slate-50/70 p-3">
+                  <span className="text-[11px] text-slate-500 block">Giờ ra gốc (Check-out)</span>
+                  <span className="mt-1 block font-mono text-sm font-semibold text-slate-900">
+                    {selectedRow.check_out ? selectedRow.check_out.slice(11, 19) : 'Chưa ghi nhận'}
+                  </span>
+                </div>
+                <div className="rounded-control border border-brand-border bg-slate-50/70 p-3">
+                  <span className="text-[11px] text-slate-500 block">Giờ công tính được</span>
+                  <span className="mt-1 block text-sm font-bold text-brand-blue tabular-nums">
+                    {selectedRow.work_hours} giờ
+                  </span>
+                </div>
+                <div className="rounded-control border border-brand-border bg-slate-50/70 p-3">
+                  <span className="text-[11px] text-slate-500 block">Số phút đi muộn (&gt;5p)</span>
+                  <span className="mt-1 block text-sm font-semibold text-slate-900 tabular-nums">
+                    {selectedRow.late_minutes} phút
+                  </span>
+                </div>
+              </div>
+
+              <dl className="space-y-2 text-xs">
+                <div className="flex justify-between items-center py-2 border-b border-slate-100">
+                  <dt className="text-slate-500">Trạng thái</dt>
+                  <dd>{renderAttendanceBadge(selectedRow)}</dd>
+                </div>
+                <div className="flex justify-between items-center py-2 border-b border-slate-100">
+                  <dt className="text-slate-500">Nguồn dữ liệu</dt>
+                  <dd className="font-medium text-slate-800">{formatAttendanceSource(selectedRow.source)}</dd>
+                </div>
+                <div className="flex justify-between items-center py-2">
+                  <dt className="text-slate-500">Dấu thời gian đầy đủ</dt>
+                  <dd className="font-mono text-[11px] text-slate-600">
+                    {selectedRow.check_in ?? '—'} → {selectedRow.check_out ?? '—'}
+                  </dd>
+                </div>
+              </dl>
+
+              {/* Evidence Viewer Section */}
+              <section className="pt-4 border-t border-brand-border space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                    <Camera className="w-4 h-4 text-brand-blue" />
+                    <span>Bằng chứng xác minh chấm công</span>
+                  </h4>
+                  <EvidenceStatusBadge
+                    status={selectedRow.evidence_status}
+                    count={selectedRow.evidence_count}
+                  />
+                </div>
+
+                <EvidenceViewerSection
+                  evidence={detailData?.evidence ?? []}
+                  loading={detailLoading}
+                  error={detailError}
+                  onRetry={() => void loadEvidenceDetail(selectedRow.id)}
+                />
+              </section>
+
+              {/* Associated R1–R8 Anomalies */}
+              {detailData && detailData.anomalies.length > 0 && (
+                <section className="pt-4 border-t border-brand-border space-y-2.5">
+                  <h4 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-brand-amber" />
+                    <span>Cảnh báo R1–R8 liên quan trong kỳ ({detailData.anomalies.length})</span>
+                  </h4>
+                  <div className="space-y-2">
+                    {detailData.anomalies.map((an) => (
+                      <Link
+                        key={an.anomaly_id}
+                        to={`/anomalies/${an.anomaly_id}`}
+                        onClick={() => setSelectedRow(null)}
+                        className="block rounded-card border border-amber-200/90 bg-amber-50/50 p-3.5 hover:bg-amber-50 transition-colors text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="font-semibold text-slate-900">
+                            {an.rule_code} · Kỳ {an.period}
+                          </span>
+                          <StatusBadge label={an.workflow_status ?? an.severity} variant={an.severity} />
+                        </div>
+                        <p className="text-[11px] text-slate-600 line-clamp-2 leading-relaxed">
+                          {an.explanation}
+                        </p>
+                        <span className="mt-1.5 inline-block text-[11px] font-semibold text-brand-blue">
+                          Mở quy trình xem xét →
+                        </span>
+                      </Link>
+                    ))}
                   </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">Trạng thái</label>
-                    <select
-                      value={adjStatus}
-                      onChange={(e) => setAdjStatus(e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-lg border border-brand-border bg-white"
-                    >
-                      <option value="present">Có mặt (present)</option>
-                      <option value="absent">Vắng mặt (absent)</option>
-                      <option value="on_leave">Nghỉ phép (on_leave)</option>
-                      <option value="holiday">Ngày lễ (holiday)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">Giờ vào (YYYY-MM-DD HH:MM:SS)</label>
-                    <input
-                      type="text"
-                      value={adjCheckIn}
-                      onChange={(e) => setAdjCheckIn(e.target.value)}
-                      placeholder={`${selectedRow.work_date} 08:25:00`}
-                      className="w-full px-3 py-1.5 rounded-lg border border-brand-border font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">Giờ ra (YYYY-MM-DD HH:MM:SS)</label>
-                    <input
-                      type="text"
-                      value={adjCheckOut}
-                      onChange={(e) => setAdjCheckOut(e.target.value)}
-                      placeholder={`${selectedRow.work_date} 17:30:00`}
-                      className="w-full px-3 py-1.5 rounded-lg border border-brand-border font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">Lý do điều chỉnh (bắt buộc) *</label>
-                    <textarea
-                      required
-                      minLength={3}
-                      rows={2}
-                      value={adjReason}
-                      onChange={(e) => setAdjReason(e.target.value)}
-                      placeholder="VD: Đối soát vân tay thực tế / lỗi đồng bộ máy chấm công"
-                      className="w-full px-3 py-1.5 rounded-lg border border-brand-border"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={savingAdj}
-                    className="w-full py-2 rounded-lg bg-brand-blue text-white font-semibold hover:bg-blue-700 disabled:opacity-50"
-                  >
-                    {savingAdj ? 'Đang lưu điều chỉnh...' : 'Lưu điều chỉnh công'}
-                  </button>
-                </form>
-              ) : (
-                <p className="mt-5 pt-4 border-t border-brand-border text-[11px] text-slate-500">
-                  Không cho phép tự điều chỉnh bản ghi chấm công của chính mình.
-                </p>
+                </section>
               )}
-            </PermissionGuard>
+            </div>
           </div>
         </div>
       )}

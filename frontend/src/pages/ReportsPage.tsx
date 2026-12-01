@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarDays,
   CheckCircle2,
   Clock,
-  Download,
   FileSpreadsheet,
   FileText,
   Info,
@@ -18,6 +18,8 @@ import { ColumnDef, DataTable } from '../components/ui/DataTable';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
+import { Card, PageHeader } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
 
 interface DepartmentOption {
   department_id: string;
@@ -239,55 +241,50 @@ export const ReportsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header & Actions */}
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-bold text-slate-900">Báo cáo Chấm công & Nhân sự</h2>
-            <StatusBadge label={`Kỳ ${selectedPeriod}`} variant="info" />
-          </div>
-          <p className="mt-1 text-xs text-slate-500">
-            100% số liệu tổng hợp trực tiếp từ SQL theo phạm vi phân quyền. Văn bản tóm tắt được kiểm chứng khớp số liệu trước khi xuất PDF/Excel.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          {canFilterAllDepts && (
-            <select
-              aria-label="Lọc phòng ban báo cáo"
-              value={selectedDept}
-              onChange={(e) => setSelectedDept(e.target.value)}
-              className="px-3 py-2 text-xs rounded-lg border border-brand-border bg-brand-bg/60 text-slate-700 focus:outline-none focus:border-brand-blue"
+      <PageHeader
+        title="Báo cáo Chấm công & Nhân sự"
+        subtitle="100% số liệu tổng hợp trực tiếp từ SQL theo phạm vi phân quyền. Văn bản tóm tắt được kiểm chứng khớp số liệu trước khi xuất PDF/Excel."
+        badge={<StatusBadge label={`Kỳ ${selectedPeriod}`} variant="info" showDot={false} />}
+        actions={
+          <>
+            {canFilterAllDepts && (
+              <select
+                aria-label="Lọc phòng ban báo cáo"
+                value={selectedDept}
+                onChange={(e) => setSelectedDept(e.target.value)}
+                className="h-9 px-3 text-xs rounded-control border border-brand-border bg-slate-50/70 text-slate-700 font-medium hover:border-slate-300 focus:bg-white focus:outline-none focus:border-brand-blue"
+              >
+                <option value="">Toàn công ty</option>
+                {departments.map((d) => (
+                  <option key={d.department_id} value={d.department_id}>
+                    Phòng {d.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <Button
+              variant="secondary"
+              size="md"
+              disabled={loading || exporting !== null}
+              isLoading={exporting === 'pdf'}
+              onClick={() => handleExport('pdf')}
+              leftIcon={<FileText className="w-4 h-4 text-brand-navy" />}
             >
-              <option value="">Toàn công ty</option>
-              {departments.map((d) => (
-                <option key={d.department_id} value={d.department_id}>
-                  Phòng {d.name}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <button
-            type="button"
-            disabled={loading || exporting !== null}
-            onClick={() => handleExport('pdf')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-brand-navy text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 transition-colors"
-          >
-            <FileText className="w-4 h-4" />
-            {exporting === 'pdf' ? 'Đang xuất PDF...' : 'Xuất PDF'}
-          </button>
-
-          <button
-            type="button"
-            disabled={loading || exporting !== null}
-            onClick={() => handleExport('excel')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-brand-teal text-white text-xs font-semibold hover:bg-teal-700 disabled:opacity-50 transition-colors"
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            {exporting === 'excel' ? 'Đang xuất Excel...' : 'Xuất Excel (.xlsx)'}
-          </button>
-        </div>
-      </div>
+              {exporting === 'pdf' ? 'Đang xuất PDF...' : 'Xuất PDF'}
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              disabled={loading || exporting !== null}
+              isLoading={exporting === 'excel'}
+              onClick={() => handleExport('excel')}
+              leftIcon={<FileSpreadsheet className="w-4 h-4" />}
+            >
+              {exporting === 'excel' ? 'Đang xuất Excel...' : 'Xuất Excel (.xlsx)'}
+            </Button>
+          </>
+        }
+      />
 
       {loading && <LoadingSkeleton rows={5} />}
       {!loading && error && <ErrorState message={error} onRetry={loadReport} />}
@@ -295,7 +292,7 @@ export const ReportsPage: React.FC = () => {
       {!loading && !error && report && (
         <>
           {/* Scope metadata */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-lg bg-slate-100/80 border border-brand-border text-xs text-slate-600">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-control bg-white border border-brand-border text-xs text-slate-600 shadow-card">
             <div className="flex flex-wrap items-center gap-4">
               <span>
                 Phạm vi: <strong className="text-slate-900">{report.scope_label}</strong>
@@ -308,14 +305,14 @@ export const ReportsPage: React.FC = () => {
           </div>
 
           {/* 4 KPI cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <KpiCard
               title="Tổng giờ công thực tế"
               value={`${report.kpis.total_work_hours.toLocaleString('vi-VN')}h`}
-              subtitle={`${report.kpis.employee_count} nhân sự • ${report.kpis.present_days} ngày đi làm`}
+              subtitle={`${report.kpis.employee_count} nhân sự · ${report.kpis.present_days} ngày đi làm`}
               tooltip={report.definitions.standard_shift}
               tone="blue"
-              icon={<Clock className="w-5 h-5" />}
+              icon={<Clock className="w-4 h-4" />}
             />
             <KpiCard
               title="Tỷ lệ đi muộn"
@@ -323,35 +320,36 @@ export const ReportsPage: React.FC = () => {
               subtitle={`${report.kpis.late_days} lượt đi muộn (>5 phút)`}
               tooltip={report.definitions.late_rate_pct}
               tone={report.kpis.late_rate_pct >= 8 ? 'amber' : 'teal'}
-              icon={<Users className="w-5 h-5" />}
+              icon={<Users className="w-4 h-4" />}
             />
             <KpiCard
               title="Tỷ lệ nghỉ phép"
               value={`${report.kpis.leave_rate_pct}%`}
-              subtitle={`${report.kpis.leave_days} ngày phép • ${report.kpis.absent_days} ngày vắng`}
+              subtitle={`${report.kpis.leave_days} ngày phép · ${report.kpis.absent_days} ngày vắng`}
               tooltip={report.definitions.leave_days}
               tone="green"
-              icon={<Download className="w-5 h-5" />}
+              icon={<CalendarDays className="w-4 h-4" />}
             />
             <KpiCard
               title="Cảnh báo bất thường"
               value={report.kpis.total_anomalies}
-              subtitle={`${report.kpis.high_anomalies} mức cao • ${report.kpis.open_anomalies} đang mở`}
+              subtitle={`${report.kpis.high_anomalies} mức cao · ${report.kpis.open_anomalies} đang mở`}
+              tooltip="Tổng số cảnh báo phát hiện theo 8 quy tắc R1–R8 trong kỳ báo cáo"
               tone={report.kpis.high_anomalies > 0 ? 'red' : 'teal'}
-              icon={<AlertTriangle className="w-5 h-5" />}
+              icon={<AlertTriangle className="w-4 h-4" />}
             />
           </div>
 
           {/* Executive Narrative + Cross-check verification */}
-          <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm">
+          <Card>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-brand-teal" />
-                <h3 className="text-sm font-bold text-slate-900">Tóm tắt điều hành (Executive Summary)</h3>
+                <ShieldCheck className="w-5 h-5 text-brand-cyan" />
+                <h3 className="text-sm font-semibold text-slate-900">Tóm tắt điều hành (Executive Summary)</h3>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {report.narrative.verified ? (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-brand-green border border-emerald-200">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     Cross-check khớp {report.narrative.checked_count} số liệu SQL
                   </span>
@@ -363,10 +361,10 @@ export const ReportsPage: React.FC = () => {
                 )}
               </div>
             </div>
-            <p className="text-sm text-slate-700 leading-relaxed bg-brand-bg/50 rounded-lg p-4 border border-brand-border/70">
+            <p className="text-sm text-slate-700 leading-relaxed bg-slate-50/80 rounded-control p-4 border border-brand-border">
               {report.narrative.text}
             </p>
-          </div>
+          </Card>
 
           {/* Department metrics table */}
           <div className="space-y-2.5">

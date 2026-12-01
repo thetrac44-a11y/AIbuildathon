@@ -1,7 +1,8 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from '../App';
+import { formatKioskClockVietnam } from '../components/KioskHeader';
 
 const MOCK_STATUS = {
   activated: true,
@@ -13,8 +14,8 @@ const MOCK_STATUS = {
     device_status: 'active',
     is_active: true,
     session_id: 'KS-SECRET-NEVER-SHOW',
-    activated_at: '2026-11-29 07:00:00',
-    last_seen_at: '2026-11-29 08:00:00',
+    activated_at: '2026-12-01 07:00:00',
+    last_seen_at: '2026-12-01 08:00:00',
   },
   engine: {
     ready: true,
@@ -62,7 +63,7 @@ const MOCK_PREVIEW_OK = {
 };
 
 const MOCK_RECENT = {
-  today: '2026-11-29',
+  today: '2026-12-01',
   timezone: 'Asia/Ho_Chi_Minh',
   kiosk_device_id: 'KIOSK-HQ-01',
   device_name: 'Cổng chính Tầng 1',
@@ -79,16 +80,16 @@ const MOCK_RECENT = {
       result: 'success',
       similarity_score: 0.7921,
       message: 'Chấm công vào thành công',
-      created_at: '2026-11-29 08:15:32',
-      work_date: '2026-11-29',
-      check_in: '2026-11-29 08:15:32',
+      created_at: '2026-12-01 08:15:32',
+      work_date: '2026-12-01',
+      check_in: '2026-12-01 08:15:32',
       check_out: null,
       source: 'face_kiosk',
     },
   ],
 };
 
-describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto-Scan', () => {
+describe('FaceFlow Enterprise Attendance Kiosk — Professional UI, Unified Status & Core Flows', () => {
   const fetchMock = vi.fn();
   const stopTrackMock = vi.fn();
   const getUserMediaMock = vi.fn();
@@ -115,7 +116,7 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
       moveTo: vi.fn(),
       lineTo: vi.fn(),
       stroke: vi.fn(),
-      lineWidth: 3,
+      lineWidth: 2,
       font: '',
       strokeStyle: '',
       fillStyle: '',
@@ -137,8 +138,40 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('formats real-time clock strictly in Asia/Ho_Chi_Minh timezone and updates every second', async () => {
+    // 2026-12-01 08:15:59+07:00 == 2026-12-01 01:15:59Z
+    const formatted = formatKioskClockVietnam(new Date('2026-12-01T01:15:59Z'));
+    expect(formatted.timeStr).toBe('08:15:59');
+    expect(formatted.dateStr).toContain('01/12/2026');
+
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date('2026-12-01T08:15:59+07:00'));
+
+    getUserMediaMock.mockResolvedValue({
+      getTracks: () => [{ stop: stopTrackMock, onended: null }],
+      getVideoTracks: () => [
+        { stop: stopTrackMock, onended: null, getSettings: () => ({ deviceId: 'cam-1' }) },
+      ],
+    });
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/kiosk/status')) return { ok: true, status: 200, json: async () => MOCK_STATUS };
+      return { ok: true, status: 200, json: async () => MOCK_RECENT };
+    });
+
+    render(<App />);
+    expect(await screen.findByTestId('kiosk-clock-time')).toHaveTextContent('08:15:59');
+    expect(screen.getByTestId('kiosk-clock-date').textContent).toContain('01/12/2026');
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId('kiosk-clock-time')).toHaveTextContent('08:16:00');
   });
 
   it('shows unregistered HR/Admin notice on `/` with ZERO Pairing Code form when device is unactivated', async () => {
@@ -162,7 +195,7 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
     expect(sessionStorage.length).toBe(0);
   });
 
-  it('auto-authenticates into WAITING state, hides manual button while Auto Scan is ON, shows Footer cleanly, and survives refresh + restart', async () => {
+  it('renders READY state, compact 4 device info cards, clean camera controls, and survives refresh', async () => {
     getUserMediaMock.mockResolvedValue({
       getTracks: () => [{ stop: stopTrackMock, onended: null }],
       getVideoTracks: () => [
@@ -202,25 +235,31 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
 
     const firstRender = render(<App />);
 
-    // Slim Header + Camera Live + WAITING state ("Xin chào!")
+    // Enterprise Header + Camera Live + READY state
     expect(await screen.findByText('CAMERA LIVE')).toBeInTheDocument();
     expect(screen.getByText('FaceFlow')).toBeInTheDocument();
     expect(screen.getByText('HR Attendance Copilot')).toBeInTheDocument();
     expect(screen.getByText('Backend: Trực tuyến')).toBeInTheDocument();
     expect(screen.getByText('Kiosk: Hoạt động')).toBeInTheDocument();
-    expect(screen.getByText('Xin chào!')).toBeInTheDocument();
+    expect(screen.getByTestId('kiosk-status-ready')).toBeInTheDocument();
+    expect(screen.getByText('Sẵn sàng chấm công')).toBeInTheDocument();
+    expect(screen.getByText('Vui lòng nhìn vào camera để chấm công.')).toBeInTheDocument();
 
-    // Section 6: While Auto Scan is active, manual "Nhận diện & Chấm công" button MUST NOT clutter the UI!
+    // 4 compact device info cards (Section 6)
+    expect(screen.getByText('Tự động')).toBeInTheDocument();
+    expect(screen.getByText('06:00–13:00')).toBeInTheDocument();
+    expect(screen.getByText('12:00')).toBeInTheDocument();
+    expect(screen.getByText('InsightFace buffalo_l')).toBeInTheDocument();
+
+    // Auto Scan strip clean without manual scan button clutter
     expect(screen.queryByRole('button', { name: /Nhận diện & Chấm công/i })).not.toBeInTheDocument();
-    expect(screen.getByText(/Tự động quét đang bật/i)).toBeInTheDocument();
+    expect(screen.getByText('Chế độ quét tự động đang bật')).toBeInTheDocument();
 
-    // Ultra-slim Footer (zero secrets)
+    // Slim Footer (zero secrets)
     expect(screen.getByText('KIOSK-HQ-01')).toBeInTheDocument();
     expect(screen.getByText('Trụ sở chính Hà Nội')).toBeInTheDocument();
-    expect(screen.getByText('v2.1.0')).toBeInTheDocument();
     expect(screen.queryByText('KS-SECRET-NEVER-SHOW')).not.toBeInTheDocument();
 
-    // Reload persistence
     firstRender.unmount();
     expect(stopTrackMock).toHaveBeenCalled();
 
@@ -255,7 +294,7 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
     expect(window.location.hash).toBe('');
   });
 
-  it('handles ERROR states cleanly (camera denied, revoked device, backend disconnected) with zero fake punches', async () => {
+  it('handles FAILURE states cleanly (camera denied, revoked device, backend disconnected) with zero fake punches', async () => {
     const err = new Error('Permission denied');
     (err as Error & { name: string }).name = 'NotAllowedError';
     getUserMediaMock.mockRejectedValueOnce(err);
@@ -281,7 +320,7 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
     rOffline.unmount();
   });
 
-  it('transitions cleanly through DETECTING, VERIFYING (no premature employee info), SUCCESS (CHECK-IN & CHECK-OUT), DUPLICATE, UNKNOWN, and Drawers', async () => {
+  it('uses ONE unified status area across READY -> PROCESSING (zero 4-step technical messages, zero popup modal) -> SUCCESS (CHECK-IN & CHECK-OUT) -> DUPLICATE -> FAILURE & Drawers', async () => {
     getUserMediaMock.mockResolvedValue({
       getTracks: () => [{ stop: stopTrackMock, onended: null }],
       getVideoTracks: () => [
@@ -327,11 +366,18 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
                 department_name: 'Kinh doanh',
                 position: 'Nhân viên Kinh doanh',
               },
-              attendance: null,
+              attendance: {
+                id: 1,
+                work_date: '2026-12-01',
+                check_in: '2026-12-01 08:15:32',
+                check_out: '2026-12-01 17:32:10',
+                status: 'present',
+                source: 'face_kiosk',
+              },
               similarity_score: 0.81,
               liveness: { implemented: false, status: 'not_checked', note: 'Chưa bật Liveness' },
               cooldown_seconds: 60,
-              server_time: '2026-11-29 17:32:10',
+              server_time: '2026-12-01 17:32:10',
             }),
           };
         }
@@ -355,8 +401,8 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
               },
               attendance: {
                 id: 1,
-                work_date: '2026-11-29',
-                check_in: '2026-11-29 08:15:32',
+                work_date: '2026-12-01',
+                check_in: '2026-12-01 08:15:32',
                 check_out: null,
                 status: 'present',
                 source: 'face_kiosk',
@@ -364,7 +410,7 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
               similarity_score: 0.78,
               liveness: { implemented: false, status: 'not_checked', note: 'Chưa bật Liveness' },
               cooldown_seconds: 60,
-              server_time: '2026-11-29 08:20:00',
+              server_time: '2026-12-01 08:20:00',
             }),
           };
         }
@@ -383,7 +429,7 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
             similarity_score: 0.21,
             liveness: { implemented: false, status: 'not_checked', note: 'Chưa bật Liveness' },
             cooldown_seconds: 0,
-            server_time: '2026-11-29 17:33:00',
+            server_time: '2026-12-01 17:33:00',
           }),
         };
       }
@@ -393,7 +439,7 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
     render(<App />);
     expect(await screen.findByText('CAMERA LIVE')).toBeInTheDocument();
 
-    // B. DETECTING + 3-color bounding box drawn
+    // Face Detection bounding box drawn cleanly while status remains calm READY
     await waitFor(
       () => {
         expect(strokeRectMock).toHaveBeenCalled();
@@ -402,24 +448,28 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
           expect.any(Number),
           expect.any(Number)
         );
-        expect(screen.getByText('Đang phát hiện khuôn mặt')).toBeInTheDocument();
         expect(screen.getByText('Phát hiện: 1 khuôn mặt')).toBeInTheDocument();
       },
       { timeout: 2500 }
     );
 
-    // Switch to manual mode -> manual button now appears cleanly!
+    // Switch to manual mode -> manual button appears
     fireEvent.click(screen.getByRole('button', { name: 'Thủ công' }));
     const scanBtn = screen.getByRole('button', { name: /Nhận diện & Chấm công/i });
 
-    // C. VERIFYING + single-flight mutex (clicking twice sends ONLY 1 request, zero employee data shown yet)
+    // B. PROCESSING: single calm state, single-flight mutex, NO 4-step technical messages!
     fireEvent.click(scanBtn);
     fireEvent.click(scanBtn);
-    expect((await screen.findAllByText('Đang xác minh danh tính...')).length).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByTestId('kiosk-status-processing')).toBeInTheDocument();
+    expect(screen.getByText('Vui lòng giữ khuôn mặt trong khung hình.')).toBeInTheDocument();
+    expect(screen.queryByText(/Đang thu thập dữ liệu camera/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Đang xác minh người thật/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Đang xử lý chấm công/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/HR Database/i)).not.toBeInTheDocument();
     expect(screen.queryByText('Nguyễn Văn An')).not.toBeInTheDocument();
     expect(scanCount).toBe(1);
 
-    // D1. SUCCESS CHECK-IN
+    // C1. SUCCESS CHECK-IN — rendered directly in single status panel (NO duplicate popup dialog!)
     resolveScan({
       ok: true,
       status: 200,
@@ -439,8 +489,8 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
         },
         attendance: {
           id: 1,
-          work_date: '2026-11-29',
-          check_in: '2026-11-29 08:15:32',
+          work_date: '2026-12-01',
+          check_in: '2026-12-01 08:15:32',
           check_out: null,
           status: 'present',
           source: 'face_kiosk',
@@ -448,39 +498,42 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
         similarity_score: 0.79,
         liveness: { implemented: false, status: 'not_checked', note: 'Chưa bật Liveness' },
         cooldown_seconds: 60,
-        server_time: '2026-11-29 08:15:32',
+        server_time: '2026-12-01 08:15:32',
       }),
     });
 
-    expect((await screen.findAllByText('CHẤM CÔNG VÀO THÀNH CÔNG')).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('Nguyễn Văn An').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('08:15:32').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('CHECK-IN').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('Đã lưu vào HR Database').length).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByTestId('kiosk-status-success')).toBeInTheDocument();
+    expect(screen.getByText('CHẤM CÔNG THÀNH CÔNG')).toBeInTheDocument();
+    expect(screen.getByText('Nguyễn Văn An')).toBeInTheDocument();
+    expect(screen.getByText(/NV007/)).toBeInTheDocument();
+    expect(screen.getByText('Check-in (Vào ca)')).toBeInTheDocument();
+    expect(screen.getByText('08:15:32')).toBeInTheDocument();
+    expect(screen.getByText('01/12/2026')).toBeInTheDocument();
+    expect(screen.getByText('Đã ghi nhận')).toBeInTheDocument();
+    // Strictly ZERO separate popup modal!
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    // D2. SUCCESS CHECK-OUT
-    fireEvent.click(screen.getByRole('dialog'));
+    // C2. SUCCESS CHECK-OUT
+    fireEvent.click(screen.getByRole('button', { name: 'Sẵn sàng lượt tiếp theo' }));
     fireEvent.click(screen.getByRole('button', { name: /Nhận diện & Chấm công/i }));
-    expect((await screen.findAllByText('CHẤM CÔNG RA THÀNH CÔNG')).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('17:32:10').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('CHECK-OUT').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('Đã lưu vào HR Database').length).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByText('Check-out (Ra ca)')).toBeInTheDocument();
+    expect(screen.getByText('CHẤM CÔNG THÀNH CÔNG')).toBeInTheDocument();
+    expect(screen.getByText('17:32:10')).toBeInTheDocument();
+    expect(screen.getByText('01/12/2026')).toBeInTheDocument();
 
-    // F. DUPLICATE
-    fireEvent.click(screen.getByRole('dialog'));
+    // DUPLICATE
+    fireEvent.click(screen.getByRole('button', { name: 'Sẵn sàng lượt tiếp theo' }));
     fireEvent.click(screen.getByRole('button', { name: /Nhận diện & Chấm công/i }));
-    expect(await screen.findByText('ĐÃ CHẤM CÔNG TRƯỚC ĐÓ')).toBeInTheDocument();
-    expect(screen.getByText('Không tạo bản ghi chấm công trùng')).toBeInTheDocument();
-    expect(screen.queryByText('Đã lưu vào HR Database')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('kiosk-status-duplicate')).toBeInTheDocument();
+    expect(screen.getByText('ĐÃ CHẤM CÔNG TRƯỚC ĐÓ')).toBeInTheDocument();
 
-    // E. UNKNOWN (never shows any other person's info!)
+    // E. FAILURE (unrecognized — never shows any employee info)
     fireEvent.click(screen.getByRole('button', { name: /Nhận diện & Chấm công/i }));
-    expect(await screen.findByText('Không nhận diện được')).toBeInTheDocument();
-    expect(screen.getByText(/Nhìn thẳng vào tâm camera/i)).toBeInTheDocument();
+    expect(await screen.findByTestId('kiosk-status-failure')).toBeInTheDocument();
+    expect(screen.getByText('Không nhận diện được khuôn mặt')).toBeInTheDocument();
     expect(screen.queryByText('Nguyễn Văn An')).not.toBeInTheDocument();
-    expect(screen.queryByText('Đã lưu vào HR Database')).not.toBeInTheDocument();
 
-    // Drawers preserved cleanly
+    // Drawers (Today & Settings) preserved cleanly
     fireEvent.click(screen.getByRole('button', { name: 'Chấm công hôm nay' }));
     expect(await screen.findByText('0.7921')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Đóng bảng phụ' }));
@@ -489,7 +542,7 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
     expect(await screen.findByText('buffalo_l')).toBeInTheDocument();
   });
 
-  it('captures a 4-frame burst in RAM when liveness_required=true and handles LIVENESS_VERIFYING, LIVENESS_FAILED, LIVENESS_ERROR, and LIVE SUCCESS cleanly', async () => {
+  it('captures a 4-frame burst in RAM for Liveness Detection under ONE calm PROCESSING state and handles LIVENESS_FAILED, LIVENESS_ERROR, and LIVE SUCCESS cleanly', async () => {
     getUserMediaMock.mockResolvedValue({
       getTracks: () => [{ stop: stopTrackMock, onended: null }],
       getVideoTracks: () => [
@@ -497,7 +550,6 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
       ],
     });
 
-    // Produce distinct frame payloads across burst captures
     let frameIdx = 0;
     vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => {
       frameIdx += 1;
@@ -527,15 +579,9 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
 
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.includes('/kiosk/status')) {
-        return { ok: true, status: 200, json: async () => LIVE_STATUS };
-      }
-      if (url.includes('/kiosk/preview')) {
-        return { ok: true, status: 200, json: async () => MOCK_PREVIEW_OK };
-      }
-      if (url.includes('/kiosk/recent')) {
-        return { ok: true, status: 200, json: async () => MOCK_RECENT };
-      }
+      if (url.includes('/kiosk/status')) return { ok: true, status: 200, json: async () => LIVE_STATUS };
+      if (url.includes('/kiosk/preview')) return { ok: true, status: 200, json: async () => MOCK_PREVIEW_OK };
+      if (url.includes('/kiosk/recent')) return { ok: true, status: 200, json: async () => MOCK_RECENT };
       if (url.includes('/kiosk/scan')) {
         scanCall += 1;
         if (init?.body && typeof init.body === 'string') {
@@ -555,16 +601,9 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
               employee: null,
               attendance: null,
               similarity_score: null,
-              liveness: {
-                implemented: true,
-                status: 'spoof',
-                score: 0.05,
-                failure_code: 'static_image_detected',
-                pad_model_loaded: false,
-                note: 'Phát hiện ảnh tĩnh.',
-              },
+              liveness: { implemented: true, status: 'spoof', score: 0.05, failure_code: 'static_image_detected' },
               cooldown_seconds: 0,
-              server_time: '2026-11-29 08:25:00',
+              server_time: '2026-12-01 08:25:00',
             }),
           };
         }
@@ -582,16 +621,9 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
               employee: null,
               attendance: null,
               similarity_score: null,
-              liveness: {
-                implemented: true,
-                status: 'error',
-                score: null,
-                failure_code: 'liveness_service_error',
-                pad_model_loaded: false,
-                note: 'Lỗi dịch vụ liveness.',
-              },
+              liveness: { implemented: true, status: 'error', score: null, failure_code: 'liveness_service_error' },
               cooldown_seconds: 0,
-              server_time: '2026-11-29 08:25:10',
+              server_time: '2026-12-01 08:25:10',
             }),
           };
         }
@@ -614,23 +646,16 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
             },
             attendance: {
               id: 81,
-              work_date: '2026-11-29',
-              check_in: '2026-11-29 08:25:20',
+              work_date: '2026-12-01',
+              check_in: '2026-12-01 08:25:20',
               check_out: null,
               status: 'present',
               source: 'face_kiosk',
             },
             similarity_score: 0.87,
-            liveness: {
-              implemented: true,
-              status: 'live',
-              score: 0.86,
-              failure_code: null,
-              pad_model_loaded: false,
-              note: 'Đã xác minh người thật.',
-            },
+            liveness: { implemented: true, status: 'live', score: 0.86, failure_code: null },
             cooldown_seconds: 60,
-            server_time: '2026-11-29 08:25:20',
+            server_time: '2026-12-01 08:25:20',
           }),
         };
       }
@@ -639,50 +664,32 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
 
     render(<App />);
     expect(await screen.findByText('CAMERA LIVE')).toBeInTheDocument();
-    expect(screen.getByText(/Liveness đa khung hình \(2d106det\)/i)).toBeInTheDocument();
 
-    // 1. Trigger scan -> shows LIVENESS_VERIFYING prompt, sends 4 burst frames, then handles LIVENESS_FAILED
+    // 1. Trigger scan -> single calm PROCESSING state, captures 4 distinct frames, handles LIVENESS_FAILED
     const scanBtn = screen.getByRole('button', { name: /Nhận diện & Chấm công/i });
     fireEvent.click(scanBtn);
-    expect(
-      (await screen.findAllByText('Đang xác minh. Vui lòng chớp mắt hoặc chuyển động đầu nhẹ.')).length
-    ).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByTestId('kiosk-status-processing')).toBeInTheDocument();
 
-    expect(
-      await screen.findByText(
-        'Không thể xác minh người thật. Vui lòng nhìn trực tiếp vào camera và thử lại.',
-        {},
-        { timeout: 4000 }
-      )
-    ).toBeInTheDocument();
-    expect(screen.getByText('Chưa ghi nhận vào HR Database')).toBeInTheDocument();
+    expect(await screen.findByText('Xác minh khuôn mặt chưa đạt', {}, { timeout: 4000 })).toBeInTheDocument();
     expect(screen.queryByText('Trac The')).not.toBeInTheDocument();
     expect(capturedPayloads).toHaveLength(1);
     expect(capturedPayloads[0].liveness_frames).toHaveLength(4);
     expect(new Set(capturedPayloads[0].liveness_frames).size).toBe(4);
 
-    // 2. Second scan -> backend LIVENESS_ERROR blocks cleanly
+    // 2. Second scan -> backend LIVENESS_ERROR handled cleanly
     fireEvent.click(screen.getByRole('button', { name: /Nhận diện & Chấm công/i }));
     expect(
-      await screen.findByText(
-        'Không thể thực hiện xác minh. Vui lòng liên hệ quản trị viên.',
-        {},
-        { timeout: 4000 }
-      )
+      await screen.findByText('Không thể thực hiện xác minh. Vui lòng liên hệ quản trị viên.', {}, { timeout: 4000 })
     ).toBeInTheDocument();
-    expect(screen.getByText('Chưa ghi nhận vào HR Database')).toBeInTheDocument();
 
     // 3. Third scan -> Liveness LIVE + NV081 confirmed Check-in
     fireEvent.click(screen.getByRole('button', { name: /Nhận diện & Chấm công/i }));
-    expect(
-      (await screen.findAllByText('CHẤM CÔNG VÀO THÀNH CÔNG', {}, { timeout: 4000 })).length
-    ).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('Trac The').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('Đã lưu vào HR Database').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('Xác minh người thật: Đạt')).toBeInTheDocument();
+    expect(await screen.findByText('CHẤM CÔNG THÀNH CÔNG', {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.getByText('Trac The')).toBeInTheDocument();
+    expect(screen.getByText('08:25:20')).toBeInTheDocument();
   }, 15000);
 
-  it('auto-triggers multi-frame Liveness scan without starvation during 2fps preview and recovers from HTTP 500 / network disconnect without reload', async () => {
+  it('auto-triggers multi-frame Liveness scan without starvation and recovers from HTTP 500 / network disconnect without reload', async () => {
     getUserMediaMock.mockResolvedValue({
       getTracks: () => [{ stop: stopTrackMock, onended: null }],
       getVideoTracks: () => [
@@ -698,12 +705,7 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
 
     const AUTO_LIVE_STATUS = {
       ...MOCK_STATUS,
-      engine: {
-        ...MOCK_STATUS.engine,
-        landmarks_ready: true,
-        liveness_implemented: true,
-        pad_model_loaded: false,
-      },
+      engine: { ...MOCK_STATUS.engine, landmarks_ready: true, liveness_implemented: true, pad_model_loaded: false },
       kiosk_config: {
         ...MOCK_STATUS.kiosk_config,
         scan_interval_ms: 1800,
@@ -719,33 +721,20 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
 
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.includes('/kiosk/status')) {
-        return { ok: true, status: 200, json: async () => AUTO_LIVE_STATUS };
-      }
-      if (url.includes('/kiosk/preview')) {
-        return { ok: true, status: 200, json: async () => MOCK_PREVIEW_OK };
-      }
-      if (url.includes('/kiosk/recent')) {
-        return { ok: true, status: 200, json: async () => MOCK_RECENT };
-      }
+      if (url.includes('/kiosk/status')) return { ok: true, status: 200, json: async () => AUTO_LIVE_STATUS };
+      if (url.includes('/kiosk/preview')) return { ok: true, status: 200, json: async () => MOCK_PREVIEW_OK };
+      if (url.includes('/kiosk/recent')) return { ok: true, status: 200, json: async () => MOCK_RECENT };
       if (url.includes('/kiosk/scan')) {
         scanAttempt += 1;
         if (init?.body && typeof init.body === 'string') {
           scanBodies.push(JSON.parse(init.body));
         }
         if (scanAttempt === 1) {
-          // Simulate backend 500 error (must NOT stay stuck in DETECTING!)
-          return {
-            ok: false,
-            status: 500,
-            json: async () => ({ detail: 'Internal Server Error' }),
-          };
+          return { ok: false, status: 500, json: async () => ({ detail: 'Internal Server Error' }) };
         }
         if (scanAttempt === 2) {
-          // Simulate backend network disconnect
           throw new TypeError('Failed to fetch');
         }
-        // Third attempt recovers cleanly without page reload!
         return {
           ok: true,
           status: 200,
@@ -765,23 +754,16 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
             },
             attendance: {
               id: 82,
-              work_date: '2026-11-29',
-              check_in: '2026-11-29 08:30:00',
+              work_date: '2026-12-01',
+              check_in: '2026-12-01 08:30:00',
               check_out: null,
               status: 'present',
               source: 'face_kiosk',
             },
             similarity_score: 0.88,
-            liveness: {
-              implemented: true,
-              status: 'live',
-              score: 0.84,
-              failure_code: null,
-              pad_model_loaded: false,
-              note: 'Live',
-            },
+            liveness: { implemented: true, status: 'live', score: 0.84, failure_code: null },
             cooldown_seconds: 60,
-            server_time: '2026-11-29 08:30:00',
+            server_time: '2026-12-01 08:30:00',
           }),
         };
       }
@@ -791,26 +773,190 @@ describe('FaceFlow Smart Face Attendance Kiosk — Dark Navy UI, 7 States & Auto
     render(<App />);
     expect(await screen.findByText('CAMERA LIVE')).toBeInTheDocument();
 
-    // 1. Auto-Scan MUST trigger automatically (no button click!) even with 500ms preview running,
-    // and when HTTP 500 occurs it MUST show "Lỗi xử lý hệ thống" instead of hanging at DETECTING!
-    expect(
-      await screen.findByText('Lỗi xử lý hệ thống', {}, { timeout: 5000 })
-    ).toBeInTheDocument();
+    // 1. Auto-Scan triggers automatically and handles HTTP 500 cleanly
+    expect(await screen.findByText('Không thể xử lý lúc này', {}, { timeout: 5000 })).toBeInTheDocument();
     expect(scanBodies.length).toBeGreaterThanOrEqual(1);
     expect(scanBodies[0].liveness_frames).toHaveLength(4);
 
-    // 2. Switch to manual mode and retry WITHOUT page reload -> network error shows "Không kết nối được Backend"
+    // 2. Retry via manual mode -> network disconnect shows clear offline state
     fireEvent.click(screen.getByRole('button', { name: 'Thủ công' }));
     fireEvent.click(screen.getByRole('button', { name: /Nhận diện & Chấm công/i }));
-    expect(
-      await screen.findByText('Không kết nối được Backend', {}, { timeout: 4000 })
-    ).toBeInTheDocument();
+    expect(await screen.findByText('Mất kết nối máy chủ', {}, { timeout: 4000 })).toBeInTheDocument();
 
-    // 3. Retry again WITHOUT page reload -> succeeds cleanly for NV081!
+    // 3. Retry again WITHOUT page reload -> succeeds cleanly for NV081
     fireEvent.click(screen.getByRole('button', { name: /Nhận diện & Chấm công/i }));
-    expect(
-      (await screen.findAllByText('CHẤM CÔNG VÀO THÀNH CÔNG', {}, { timeout: 4000 })).length
-    ).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('Trac The').length).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByText('CHẤM CÔNG THÀNH CÔNG', {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.getByText('Trac The')).toBeInTheDocument();
   }, 20000);
+
+  it('D. SUCCESS_WITH_WARNING: shows CHẤM CÔNG THÀNH CÔNG + separate R1–R8 warning box (NEVER blocked) and preserves idempotency request_id', async () => {
+    getUserMediaMock.mockResolvedValue({
+      getTracks: () => [{ stop: stopTrackMock, onended: null }],
+      getVideoTracks: () => [
+        { stop: stopTrackMock, onended: null, getSettings: () => ({ deviceId: 'cam-1' }) },
+      ],
+    });
+
+    const MANUAL_STATUS = {
+      ...MOCK_STATUS,
+      kiosk_config: { ...MOCK_STATUS.kiosk_config, auto_punch_enabled: false },
+    };
+
+    const capturedReqIds: string[] = [];
+    const capturedHeaders: Array<string | null> = [];
+    let scanIndex = 0;
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/kiosk/status')) return { ok: true, status: 200, json: async () => MANUAL_STATUS };
+      if (url.includes('/kiosk/preview')) return { ok: true, status: 200, json: async () => MOCK_PREVIEW_OK };
+      if (url.includes('/kiosk/recent')) return { ok: true, status: 200, json: async () => MOCK_RECENT };
+      if (url.includes('/kiosk/scan')) {
+        scanIndex += 1;
+        if (init?.body && typeof init.body === 'string') {
+          const parsed = JSON.parse(init.body);
+          if (parsed.request_id) capturedReqIds.push(parsed.request_id);
+        }
+        const hdrs = new Headers(init?.headers || {});
+        capturedHeaders.push(hdrs.get('X-Idempotency-Key'));
+
+        if (scanIndex === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'recognition_success',
+              recognized: true,
+              action: 'check_in',
+              result: 'success',
+              failure_code: null,
+              message: 'Chấm công vào (CHECK-IN) thành công lúc 08:15:00.',
+              employee: {
+                employee_id: 'NV007',
+                full_name: 'Nguyễn Văn An',
+                department_id: 'DEPT_SALES',
+                department_name: 'Kinh doanh',
+                position: 'Nhân viên Kinh doanh',
+              },
+              attendance: {
+                id: 501,
+                work_date: '2026-12-06',
+                check_in: '2026-12-06 08:15:00',
+                check_out: null,
+                status: 'present',
+                source: 'face_kiosk',
+                work_classification: 'weekend_unscheduled',
+                review_status: 'pending_review',
+              },
+              review_status: 'pending_review',
+              needs_hr_review: true,
+              work_classification: 'weekend_unscheduled',
+              warnings: [
+                {
+                  anomaly_id: 91,
+                  rule_code: 'R7',
+                  anomaly_type: 'weekend_punch',
+                  severity: 'low',
+                  title: 'Chấm công ngày nghỉ/lễ',
+                  message:
+                    'Phát hiện bất thường R7 – Chấm công vào Chủ Nhật khi chưa có lịch phân công. Bản ghi đã được lưu và đang chờ HR/Manager xem xét.',
+                  review_status: 'pending_review',
+                  needs_hr_review: true,
+                  source: 'rule_engine',
+                },
+              ],
+              warning_rule_codes: ['R7'],
+              has_warnings: true,
+              warning_evaluation_status: 'ok',
+              idempotent_replay: false,
+              similarity_score: 0.85,
+              liveness: { implemented: false, status: 'not_checked', note: 'Chưa bật Liveness' },
+              cooldown_seconds: 60,
+              server_time: '2026-12-06 08:15:00',
+            }),
+          };
+        }
+
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: 'recognition_success',
+            recognized: true,
+            action: 'check_out',
+            result: 'success',
+            failure_code: null,
+            message: 'Chấm công ra (CHECK-OUT) thành công lúc 11:00:00.',
+            employee: {
+              employee_id: 'NV007',
+              full_name: 'Nguyễn Văn An',
+              department_id: 'DEPT_SALES',
+              department_name: 'Kinh doanh',
+              position: 'Nhân viên Kinh doanh',
+            },
+            attendance: {
+              id: 501,
+              work_date: '2026-12-06',
+              check_in: '2026-12-06 08:15:00',
+              check_out: '2026-12-06 11:00:00',
+              status: 'present',
+              source: 'face_kiosk',
+              work_classification: 'weekend_unscheduled',
+              review_status: 'pending_review',
+            },
+            review_status: 'pending_review',
+            needs_hr_review: true,
+            work_classification: 'weekend_unscheduled',
+            warnings: [
+              {
+                anomaly_id: 92,
+                rule_code: 'R3',
+                anomaly_type: 'low_hours',
+                severity: 'low',
+                title: 'Làm thiếu giờ chuẩn',
+                message:
+                  'Phát hiện bất thường R3 – Số giờ làm dưới 7 giờ. Bản ghi đã được lưu và đang chờ HR/Manager xem xét.',
+                review_status: 'pending_review',
+                needs_hr_review: true,
+                source: 'rule_engine',
+              },
+            ],
+            warning_rule_codes: ['R3'],
+            has_warnings: true,
+            warning_evaluation_status: 'ok',
+            idempotent_replay: false,
+            similarity_score: 0.86,
+            liveness: { implemented: false, status: 'not_checked', note: 'Chưa bật Liveness' },
+            cooldown_seconds: 60,
+            server_time: '2026-12-06 11:00:00',
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+    });
+
+    render(<App />);
+    expect(await screen.findByText('CAMERA LIVE')).toBeInTheDocument();
+
+    // 1. Unscheduled Sunday Check-in -> SUCCESS_WITH_WARNING + R7 warning box (ZERO rejection!)
+    fireEvent.click(screen.getByRole('button', { name: /Nhận diện & Chấm công/i }));
+    expect(await screen.findByTestId('kiosk-status-success-warning')).toBeInTheDocument();
+    expect(screen.getByText('CHẤM CÔNG THÀNH CÔNG')).toBeInTheDocument();
+    expect(screen.getByText('Đã ghi nhận')).toBeInTheDocument();
+    expect(screen.getByTestId('kiosk-pending-review-badge')).toHaveTextContent('Chờ HR/Manager xem xét');
+    expect(screen.getByTestId('kiosk-attendance-warnings')).toHaveTextContent('R7');
+    expect(screen.getByTestId('kiosk-attendance-warnings')).toHaveTextContent('Chủ Nhật');
+    expect(screen.queryByTestId('kiosk-status-failure')).not.toBeInTheDocument();
+    expect(capturedReqIds).toHaveLength(1);
+    expect(capturedHeaders[0]).toBe(capturedReqIds[0]);
+
+    // 2. Reset and trigger early Check-out with R3 warning -> SUCCESS_WITH_WARNING + R3 warning
+    fireEvent.click(screen.getByRole('button', { name: 'Sẵn sàng lượt tiếp theo' }));
+    fireEvent.click(screen.getByRole('button', { name: /Nhận diện & Chấm công/i }));
+    expect(await screen.findByText('Check-out (Ra ca)')).toBeInTheDocument();
+    expect(screen.getByText('CHẤM CÔNG THÀNH CÔNG')).toBeInTheDocument();
+    expect(screen.getByTestId('kiosk-attendance-warnings')).toHaveTextContent('R3');
+    expect(capturedReqIds).toHaveLength(2);
+    expect(capturedReqIds[0]).not.toBe(capturedReqIds[1]);
+  });
 });

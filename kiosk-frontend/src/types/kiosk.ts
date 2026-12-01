@@ -154,6 +154,20 @@ export interface KioskAttendanceRecord {
   check_out: string | null;
   status: string;
   source: string;
+  work_classification?: string | null;
+  review_status?: string | null;
+}
+
+export interface KioskAttendanceWarning {
+  anomaly_id?: number | null;
+  rule_code: string;
+  anomaly_type?: string | null;
+  severity: 'low' | 'medium' | 'high' | string;
+  title: string;
+  message: string;
+  review_status?: string | null;
+  needs_hr_review?: boolean;
+  source?: string | null;
 }
 
 export interface KioskScanResponse {
@@ -188,4 +202,13 @@ export interface KioskScanResponse {
   cooldown_seconds: number;
   server_time: string;
   timezone?: string;
+  review_status?: 'none' | 'pending_review' | string;
+  needs_hr_review?: boolean;
+  work_classification?: string | null;
+  warnings?: KioskAttendanceWarning[];
+  warning_rule_codes?: string[];
+  has_warnings?: boolean;
+  warning_evaluation_status?: 'ok' | 'failed' | 'skipped' | string;
+  idempotent_replay?: boolean;
+  request_id?: string | null;
 }

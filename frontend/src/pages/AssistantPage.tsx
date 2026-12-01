@@ -500,7 +500,7 @@ export const AssistantPage: React.FC = () => {
       : [];
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 min-h-[640px] lg:h-[calc(100vh-148px)]">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 h-[calc(100vh-116px)] sm:h-[calc(100vh-124px)] min-h-[480px]">
       {/* Desktop Conversation Sidebar */}
       <div className="hidden lg:block lg:col-span-3 h-full min-h-0">
         <ConversationSidebar
@@ -556,23 +556,23 @@ export const AssistantPage: React.FC = () => {
       )}
 
       {/* Main Enterprise Chat Workspace */}
-      <section className="lg:col-span-9 rounded-card border border-brand-border bg-white shadow-sm flex flex-col overflow-hidden min-h-[580px] h-full">
-        {/* Top Workspace Header with Role Scope */}
-        <header className="px-4 sm:px-5 py-3.5 border-b border-brand-border bg-white flex flex-wrap items-center justify-between gap-2.5">
+      <section className="lg:col-span-9 rounded-card border border-brand-border bg-white shadow-card flex flex-col overflow-hidden min-h-0 h-full">
+        {/* Top Workspace Header with Role Scope & AI Cyan Identity */}
+        <header className="px-4 sm:px-5 py-3 border-b border-brand-border bg-white flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileHistoryOpen(true)}
               aria-label="Mở lịch sử hội thoại"
-              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-brand-border text-xs font-medium text-slate-700 hover:bg-brand-bg"
+              className="lg:hidden inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-brand-border text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               <History className="w-3.5 h-3.5" /> Lịch sử
             </button>
-            <div className="w-8 h-8 rounded-xl bg-blue-50 text-brand-blue flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-cyan-50 border border-cyan-200 text-cyan-700 flex items-center justify-center shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-brand-navy truncate">{roleExp.title}</h2>
+              <h2 className="text-sm font-semibold text-slate-900 truncate">{roleExp.title}</h2>
               <p className="text-[11px] text-slate-500 truncate">
                 Hybrid SQL + RAG · Kỳ làm việc: {selectedPeriod}
               </p>
@@ -580,13 +580,13 @@ export const AssistantPage: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <StatusBadge label={roleExp.scopeBadge} variant="info" />
+            <StatusBadge label={roleExp.scopeBadge} variant="ai" />
             <StatusBadge label="Chỉ đọc · Đối chiếu nguồn" variant="approved" />
           </div>
         </header>
 
         {/* Scrollable Chat Thread */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-5 bg-brand-bg/40">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 space-y-5 bg-slate-50/55">
           {loadingConversation && (
             <div
               className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500"
@@ -617,12 +617,12 @@ export const AssistantPage: React.FC = () => {
 
           {/* Welcome Empty State tailored to the active user role */}
           {!loadingConversation && !conversationLoadError && messages.length === 0 && (
-            <div className="max-w-2xl mx-auto py-6 sm:py-10 space-y-6" data-testid="assistant-welcome">
-              <div className="text-center space-y-2.5">
-                <div className="w-12 h-12 rounded-2xl bg-brand-navy text-white flex items-center justify-center mx-auto shadow-sm">
+            <div className="max-w-2xl mx-auto py-4 sm:py-6 space-y-5" data-testid="assistant-welcome">
+              <div className="text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-brand-navy text-brand-cyan flex items-center justify-center mx-auto shadow-card">
                   <Sparkles className="w-5 h-5" />
                 </div>
-                <h3 className="text-base sm:text-lg font-bold text-brand-navy">
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
                   {roleExp.title}
                 </h3>
                 <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed max-w-xl mx-auto">
@@ -633,9 +633,9 @@ export const AssistantPage: React.FC = () => {
                     {roleExp.capabilities.map((cap) => (
                       <span
                         key={cap}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-brand-border text-[11px] font-medium text-slate-600"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-brand-border text-[11px] font-medium text-slate-700 shadow-xs"
                       >
-                        <CheckCircle2 className="w-3 h-3 text-brand-teal" /> {cap}
+                        <CheckCircle2 className="w-3 h-3 text-brand-cyan" /> {cap}
                       </span>
                     ))}
                   </div>
@@ -644,7 +644,7 @@ export const AssistantPage: React.FC = () => {
 
               {suggestions.length > 0 && (
                 <div className="space-y-2.5">
-                  <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide text-center">
+                  <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider text-center">
                     Gợi ý câu hỏi phù hợp vai trò của bạn
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -653,9 +653,9 @@ export const AssistantPage: React.FC = () => {
                         key={s}
                         type="button"
                         onClick={() => sendQuestion(s)}
-                        className="text-left p-3.5 rounded-xl bg-white border border-brand-border hover:border-brand-blue hover:shadow-sm transition-all text-xs text-slate-700 leading-relaxed group"
+                        className="text-left p-3.5 rounded-card bg-white border border-brand-border hover:border-brand-cyan hover:bg-cyan-50/25 shadow-card transition-all text-xs text-slate-700 leading-relaxed group"
                       >
-                        <span className="group-hover:text-brand-blue transition-colors">{s}</span>
+                        <span className="group-hover:text-brand-blue transition-colors font-medium">{s}</span>
                       </button>
                     ))}
                   </div>
@@ -697,9 +697,15 @@ export const AssistantPage: React.FC = () => {
                       : 'border-brand-border bg-white';
 
               return (
-                <div key={m.id} className="flex justify-start" data-testid={`assistant-msg-${status}`}>
+                <div key={m.id} className="flex items-start gap-2.5 justify-start" data-testid={`assistant-msg-${status}`}>
                   <div
-                    className={`w-full max-w-[96%] sm:max-w-[92%] rounded-2xl rounded-tl-sm border p-4 sm:p-5 shadow-sm space-y-3.5 ${cardBorderClass}`}
+                    className="hidden sm:flex w-8 h-8 rounded-xl bg-cyan-50 border border-cyan-200 text-cyan-700 items-center justify-center shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div
+                    className={`w-full max-w-[96%] sm:max-w-[90%] rounded-card rounded-tl-sm border p-4 sm:p-5 shadow-card space-y-3.5 ${cardBorderClass}`}
                   >
                     {/* Assistant Card Top Meta Bar */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-brand-border/70">
@@ -927,13 +933,13 @@ export const AssistantPage: React.FC = () => {
           <div ref={chatEndRef} />
         </div>
 
-        {/* Modern Multiline Composer */}
+        {/* Modern Multiline Composer (Always Pinned Visible) */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             sendQuestion(input);
           }}
-          className="p-3.5 sm:p-4 border-t border-brand-border bg-white"
+          className="p-3 sm:p-3.5 border-t border-brand-border bg-white shrink-0"
         >
           <div className="rounded-xl border border-brand-border bg-brand-bg/40 focus-within:border-brand-blue focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-100 transition-all p-2 flex items-end gap-2">
             <textarea

@@ -4,8 +4,11 @@ from pydantic import BaseModel, Field
 
 class LeaveCreateRequest(BaseModel):
     leave_type: str = Field(..., pattern="^(annual|sick|personal|unpaid)$")
+    leave_unit: Literal["full_day", "hourly"] = "full_day"
     from_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
-    to_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    to_date: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    start_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    end_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
     reason: str = Field(..., min_length=3, max_length=500)
     requires_executive_approval: bool = False
 

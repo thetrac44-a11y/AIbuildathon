@@ -25,6 +25,7 @@ import { FilterBar } from '../components/ui/FilterBar';
 import { KpiCard } from '../components/ui/KpiCard';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { BadgeVariant, StatusBadge } from '../components/ui/StatusBadge';
+import { Button, PageHeader } from '../components/ui';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.txt', '.md'];
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -643,28 +644,22 @@ export const RagKnowledgePage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Header Banner */}
-      <div className="rounded-card border border-brand-border bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-brand-blue/10 text-brand-blue flex items-center justify-center shrink-0">
-            <BookOpen className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <h2 className="text-lg font-bold text-slate-900">Kho tri thức RAG (Nội quy &amp; Chính sách)</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Tải lên PDF/DOCX/TXT/MD, kiểm duyệt định dạng thực tế, theo dõi chunks &amp; embedding, kích hoạt/vô hiệu hóa và quản trị vòng đời tài liệu AI.
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadDocs()}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-brand-border bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Làm mới
-        </button>
-      </div>
+      <PageHeader
+        icon={<BookOpen className="w-5 h-5" />}
+        title="Kho tri thức RAG (Nội quy & Chính sách)"
+        description="Tải lên PDF/DOCX/TXT/MD, kiểm duyệt định dạng thực tế, theo dõi chunks & embedding, kích hoạt/vô hiệu hóa và quản trị vòng đời tài liệu AI."
+        actions={
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => void loadDocs()}
+            disabled={loading}
+            leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />}
+          >
+            Làm mới
+          </Button>
+        }
+      />
 
       {/* KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -687,7 +682,7 @@ export const RagKnowledgePage: React.FC = () => {
           value={summaryStats.totalChunks}
           subtitle="Đã tách cấu trúc & nhúng vector"
           icon={<Layers className="w-4 h-4" />}
-          tone="teal"
+          tone="cyan"
         />
         <KpiCard
           title="Lưu trữ / Lỗi xử lý"
@@ -702,7 +697,7 @@ export const RagKnowledgePage: React.FC = () => {
       <form
         onSubmit={handleUploadSubmit}
         data-testid="rag-upload-form"
-        className="rounded-card border border-brand-border bg-white p-5 shadow-sm space-y-4"
+        className="rounded-card border border-brand-border bg-white p-5 shadow-card space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-border pb-3">
           <div className="flex items-center gap-2">
@@ -1041,6 +1036,7 @@ export const RagKnowledgePage: React.FC = () => {
           columns={columns}
           data={filteredDocs}
           rowKey={(r) => String(r.document_id)}
+          clientPageSize={20}
           emptyTitle="Không tìm thấy tài liệu RAG phù hợp"
           emptyDescription="Hãy tải lên tệp PDF, DOCX, TXT, MD hoặc thay đổi điều kiện lọc."
         />

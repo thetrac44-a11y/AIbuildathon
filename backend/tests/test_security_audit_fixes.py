@@ -207,75 +207,51 @@ def test_audit_sec06_and_sec07_import_masks_foreign_preview_and_blocks_privilege
         conn.close()
 
 
-def test_audit_biz01_attendance_adjust_validation_and_audit(audit_env):
+def test_audit_biz01_attendance_immutability_blocks_edit_and_audits(audit_env):
     client, db_file = audit_env
     hr = _login(client, "hr@company.vn")
+    admin = _login(client, "admin@company.vn")
 
     conn = get_connection(db_file, readonly=True)
     rec = conn.execute(
-        "SELECT id, work_date FROM attendance WHERE employee_id = 'NV007' AND work_date = '2026-10-02' LIMIT 1"
+        "SELECT id, work_date, check_in, check_out, status, source FROM attendance WHERE employee_id = 'NV007' AND work_date = '2026-10-02' LIMIT 1"
     ).fetchone()
     conn.close()
     assert rec is not None
     rec_id = rec["id"]
 
-    # Invalid format -> 400
-    assert (
-        client.patch(
+    # Both HR and Admin MUST be blocked (403) from editing original attendance timestamps/status
+    for actor_hdr in (hr, admin):
+        resp = client.patch(
             f"/api/attendance/{rec_id}",
-            headers=hr,
-            json={"check_in": "invalid-ts", "reason": "Test invalid format"},
-        ).status_code
-        == 400
-    )
-
-    # check_out < check_in -> 400
-    assert (
-        client.patch(
-            f"/api/attendance/{rec_id}",
-            headers=hr,
+            headers=actor_hdr,
             json={
-                "check_in": "2026-10-02 17:00:00",
-                "check_out": "2026-10-02 08:00:00",
-                "reason": "Test inverted times",
+                "check_in": "2026-10-02 08:25:00",
+                "check_out": "2026-10-02 17:35:00",
+                "reason": "Thử chỉnh sửa bản ghi chấm công gốc",
             },
-        ).status_code
-        == 400
-    )
+        )
+        assert resp.status_code == 403, resp.text
 
-    # Wrong work_date -> 400
-    assert (
-        client.patch(
-            f"/api/attendance/{rec_id}",
-            headers=hr,
-            json={"check_in": "2026-09-15 08:30:00", "reason": "Wrong date"},
-        ).status_code
-        == 400
-    )
-
-    # absent + non-empty check_in -> 400
-    assert (
-        client.patch(
-            f"/api/attendance/{rec_id}",
-            headers=hr,
-            json={"status": "absent", "check_in": "2026-10-02 08:30:00", "reason": "Contradictory"},
-        ).status_code
-        == 400
-    )
-
-    # Valid adjustment succeeds & writes audit log
-    ok = client.patch(
-        f"/api/attendance/{rec_id}",
-        headers=hr,
-        json={
-            "check_in": "2026-10-02 08:25:00",
-            "check_out": "2026-10-02 17:35:00",
-            "reason": "Điều chỉnh chuẩn sau đối soát vân tay",
-        },
-    )
-    assert ok.status_code == 200, ok.text
-    assert ok.json()["record"]["source"] == "hr_adjusted"
-    assert ok.json()["record"]["check_in"] == "2026-10-02 08:25:00"
+    # Original attendance record MUST remain completely unchanged & blocked attempt audited
+    conn = get_connection(db_file, readonly=True)
+    after = conn.execute(
+        "SELECT work_date, check_in, check_out, status, source FROM attendance WHERE id = ?",
+        (rec_id,),
+    ).fetchone()
+    blocked_logs = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM attendance_review_audit_logs WHERE action = 'attendance_edit_blocked' AND attendance_id = ?",
+        (rec_id,),
+    ).fetchone()
+    conn.close()
+    assert dict(after) == {
+        "work_date": rec["work_date"],
+        "check_in": rec["check_in"],
+        "check_out": rec["check_out"],
+        "status": rec["status"],
+        "source": rec["source"],
+    }
+    assert blocked_logs["cnt"] >= 1
 
 
 def test_audit_biz02_leave_double_review_and_overlap_guard(audit_env):

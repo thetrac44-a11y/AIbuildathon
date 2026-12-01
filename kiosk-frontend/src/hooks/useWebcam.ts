@@ -73,46 +73,24 @@ export function drawFacesOnOverlay(
       (face.face_width > 0 && face.face_width < 60) ||
       (face.brightness > 0 && face.brightness < 25);
 
-    let color = '#34d399'; // Green: good quality
+    let color = '#16a34a'; // Enterprise green: good quality
     let label = 'Mặt đạt chất lượng';
 
     if (isSevereFail) {
-      color = '#f87171'; // Red: does not meet requirements
+      color = '#dc2626'; // Enterprise red: does not meet requirements
       label = isMultiple ? 'Nhiều khuôn mặt' : 'Không đạt yêu cầu';
     } else if (!face.quality_ok) {
-      color = '#fbbf24'; // Yellow/Amber: needs adjustment
+      color = '#d97706'; // Enterprise amber: needs adjustment
       label = 'Cần điều chỉnh vị trí / ánh sáng';
     }
 
-    // Subtle crisp outer tracking box (thin so it never obstructs face)
-    ctx.lineWidth = 2.5;
+    // Minimal crisp thin bounding box (never obscures face features)
+    ctx.lineWidth = 2;
     ctx.strokeStyle = color;
     ctx.strokeRect(x, y, boxW, boxH);
 
-    // Highlight corner accents outside the face perimeter
-    const cornerLen = Math.max(12, Math.min(24, Math.round(Math.min(boxW, boxH) * 0.16)));
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    // Top-left
-    ctx.moveTo(x, y + cornerLen);
-    ctx.lineTo(x, y);
-    ctx.lineTo(x + cornerLen, y);
-    // Top-right
-    ctx.moveTo(x + boxW - cornerLen, y);
-    ctx.lineTo(x + boxW, y);
-    ctx.lineTo(x + boxW, y + cornerLen);
-    // Bottom-left
-    ctx.moveTo(x, y + boxH - cornerLen);
-    ctx.lineTo(x, y + boxH);
-    ctx.lineTo(x + cornerLen, y + boxH);
-    // Bottom-right
-    ctx.moveTo(x + boxW - cornerLen, y + boxH);
-    ctx.lineTo(x + boxW, y + boxH);
-    ctx.lineTo(x + boxW, y + boxH - cornerLen);
-    ctx.stroke();
-
     // Floating label positioned cleanly above the face box (never covers face)
-    const labelY = Math.max(22, y - 10);
+    const labelY = Math.max(20, y - 8);
     ctx.fillStyle = color;
     ctx.fillText(label, x, labelY);
   }

@@ -426,16 +426,21 @@ def test_auto_checkin_checkout_policy_guards_logs_and_hr_sync(face_kiosk_env):
 
     conn = get_connection(db_file, readonly=False)
     try:
-        # Use a clean weekday outside the Jun-Nov 2026 seed range (Tuesday 2026-12-08)
+        # Use clean weekdays outside the Jun-Nov 2026 seed range
         workday = "2026-12-08"
+        workday_late_first = "2026-12-07"
+        workday_early_out = "2026-12-09"
         mock_engine.next_faces = [_obs_from_vec(vec_nv007)]
 
-        # 21. Out-of-window first scan at 15:00 without prior check-in -> blocked (no blind checkout!)
+        # 21a. Out-of-window first scan at 15:00 -> STILL persists Check-in with warning + pending_review (NEVER blocks!)
         r_late_first = process_kiosk_scan(
-            conn, device, _make_jpeg_data_url(), now_override=datetime.datetime(2026, 12, 8, 15, 0, 0)
+            conn, device, _make_jpeg_data_url(), now_override=datetime.datetime(2026, 12, 7, 15, 0, 0)
         )
-        assert r_late_first["status"] == "attendance_blocked"
-        assert r_late_first["failure_code"] == "outside_checkin_window"
+        assert r_late_first["status"] == "recognition_success"
+        assert r_late_first["action"] == "check_in"
+        assert r_late_first["attendance"]["check_in"] == f"{workday_late_first} 15:00:00"
+        assert r_late_first["review_status"] == "pending_review"
+        assert "OUTSIDE_CHECKIN_WINDOW" in r_late_first["warning_rule_codes"]
 
         # 18. Valid CHECK-IN at 08:25:10
         r_in = process_kiosk_scan(
@@ -446,19 +451,12 @@ def test_auto_checkin_checkout_policy_guards_logs_and_hr_sync(face_kiosk_env):
         assert r_in["attendance"]["source"] == "face_kiosk"
         assert r_in["attendance"]["check_in"] == f"{workday} 08:25:10"
 
-        # 20. Duplicate CHECK-IN 3 minutes later -> blocked as duplicate_checkin (NOT check-out!)
+        # 20. Duplicate CHECK-IN 3 minutes later -> anti-double-tap returns duplicate_checkin (NOT check-out!)
         r_dup_in = process_kiosk_scan(
             conn, device, _make_jpeg_data_url(), now_override=datetime.datetime(2026, 12, 8, 8, 28, 0)
         )
         assert r_dup_in["status"] == "attendance_already_completed"
         assert r_dup_in["failure_code"] == "duplicate_checkin"
-
-        # 21. Early CHECK-OUT attempt at 10:30 (before checkout_earliest_time 12:00) -> blocked
-        r_early_out = process_kiosk_scan(
-            conn, device, _make_jpeg_data_url(), now_override=datetime.datetime(2026, 12, 8, 10, 30, 0)
-        )
-        assert r_early_out["status"] == "attendance_blocked"
-        assert r_early_out["failure_code"] == "checkout_too_early"
 
         # 19. Valid CHECK-OUT at 17:35:00
         r_out = process_kiosk_scan(
@@ -475,7 +473,21 @@ def test_auto_checkin_checkout_policy_guards_logs_and_hr_sync(face_kiosk_env):
         assert r_done["status"] == "attendance_already_completed"
         assert r_done["failure_code"] == "already_completed"
 
-        # 23. Approved leave blocks auto punch (never overwrites leave!)
+        # 21b. Early CHECK-OUT at 10:30 (after 08:20 check-in, before 12:00) -> STILL persists Check-out with warning!
+        r_e_in = process_kiosk_scan(
+            conn, device, _make_jpeg_data_url(), now_override=datetime.datetime(2026, 12, 9, 8, 20, 0)
+        )
+        assert r_e_in["status"] == "recognition_success"
+        r_early_out = process_kiosk_scan(
+            conn, device, _make_jpeg_data_url(), now_override=datetime.datetime(2026, 12, 9, 10, 30, 0)
+        )
+        assert r_early_out["status"] == "recognition_success"
+        assert r_early_out["action"] == "check_out"
+        assert r_early_out["attendance"]["check_out"] == f"{workday_early_out} 10:30:00"
+        assert r_early_out["review_status"] == "pending_review"
+        assert "EARLY_CHECKOUT" in r_early_out["warning_rule_codes"]
+
+        # 23. Approved leave day scan -> persists actual punch + warning for HR review (preserves leave_requests!)
         conn.execute(
             """
             INSERT INTO leave_requests (employee_id, leave_type, from_date, to_date, reason, status)
@@ -488,8 +500,16 @@ def test_auto_checkin_checkout_policy_guards_logs_and_hr_sync(face_kiosk_env):
         r_leave = process_kiosk_scan(
             conn, device, _make_jpeg_data_url(), now_override=datetime.datetime(2026, 12, 8, 8, 30, 0)
         )
-        assert r_leave["status"] == "attendance_blocked"
-        assert r_leave["failure_code"] == "on_approved_leave"
+        assert r_leave["status"] == "recognition_success"
+        assert r_leave["action"] == "check_in"
+        assert r_leave["review_status"] == "pending_review"
+        assert "ON_APPROVED_LEAVE_CONFLICT" in r_leave["warning_rule_codes"]
+        # Leave request record itself remains untouched
+        leave_cnt = conn.execute(
+            "SELECT COUNT(*) FROM leave_requests WHERE employee_id = 'NV010' AND from_date = ? AND status = 'approved'",
+            (workday,),
+        ).fetchone()[0]
+        assert leave_cnt == 1
 
         # 22. Inactive employee is blocked
         conn.execute("UPDATE employees SET employment_status = 'inactive' WHERE employee_id = 'NV011'")

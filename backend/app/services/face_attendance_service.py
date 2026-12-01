@@ -11,6 +11,7 @@ Core guarantees:
 
 from __future__ import annotations
 
+import copy
 import datetime
 import hashlib
 import logging
@@ -25,7 +26,13 @@ from fastapi import HTTPException, status
 from app.core.config import settings
 from app.core.face_crypto import FaceCryptoError, decrypt_embedding, encrypt_embedding
 from app.core.security import AuthenticatedUser, begin_write_transaction, write_activity_log
-from app.db.connection import is_postgres_connection
+from app.db.connection import DB_INTEGRITY_ERRORS, is_postgres_connection
+from app.services.anomaly_service import evaluate_employee_anomalies_post_attendance
+from app.services.attendance_evidence_service import (
+    capture_and_store_attendance_evidence,
+    load_evidence_runtime_policy,
+    should_capture_attendance_evidence,
+)
 from app.services.face_service import (
     FaceEngineUnavailableError,
     FaceInputError,
@@ -38,6 +45,7 @@ from app.services.face_service import (
     get_face_engine,
 )
 from app.services.kiosk_auth_service import AuthenticatedKioskDevice
+from app.services.leave_service import parse_hhmm_to_minutes
 
 logger = logging.getLogger(__name__)
 
@@ -45,11 +53,59 @@ logger = logging.getLogger(__name__)
 _EMPLOYEE_COOLDOWN_LOCK = threading.Lock()
 _EMPLOYEE_LAST_PUNCH: Dict[str, float] = {}
 
+# Process-level bounded idempotency cache for retried /api/kiosk/scan requests
+_IDEMPOTENCY_LOCK = threading.Lock()
+_IDEMPOTENCY_TTL_SECONDS = 900.0
+_IDEMPOTENCY_MAX_ENTRIES = 2000
+_IDEMPOTENCY_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+
+
+def reset_kiosk_idempotency_cache() -> None:
+    """Clear in-memory Kiosk scan idempotency cache (useful in unit tests)."""
+    with _IDEMPOTENCY_LOCK:
+        _IDEMPOTENCY_CACHE.clear()
+
 
 def reset_kiosk_cooldowns() -> None:
-    """Clear in-memory employee cooldown map (useful in unit tests)."""
+    """Clear in-memory employee cooldown and idempotency maps (useful in unit tests)."""
     with _EMPLOYEE_COOLDOWN_LOCK:
         _EMPLOYEE_LAST_PUNCH.clear()
+    reset_kiosk_idempotency_cache()
+
+
+def _get_idempotent_response(device_id: str, request_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not request_id:
+        return None
+    key = (device_id, request_id)
+    now_mono = time.monotonic()
+    with _IDEMPOTENCY_LOCK:
+        entry = _IDEMPOTENCY_CACHE.get(key)
+        if not entry:
+            return None
+        stored_at, payload = entry
+        if (now_mono - stored_at) > _IDEMPOTENCY_TTL_SECONDS:
+            _IDEMPOTENCY_CACHE.pop(key, None)
+            return None
+        cloned = copy.deepcopy(payload)
+        cloned["idempotent_replay"] = True
+        return cloned
+
+
+def _store_idempotent_response(device_id: str, request_id: Optional[str], payload: Dict[str, Any]) -> None:
+    if not request_id:
+        return
+    now_mono = time.monotonic()
+    with _IDEMPOTENCY_LOCK:
+        if len(_IDEMPOTENCY_CACHE) >= _IDEMPOTENCY_MAX_ENTRIES:
+            expired_keys = [
+                k for k, (ts, _) in _IDEMPOTENCY_CACHE.items() if (now_mono - ts) > _IDEMPOTENCY_TTL_SECONDS
+            ]
+            for k in expired_keys:
+                _IDEMPOTENCY_CACHE.pop(k, None)
+            if len(_IDEMPOTENCY_CACHE) >= _IDEMPOTENCY_MAX_ENTRIES:
+                oldest_key = min(_IDEMPOTENCY_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                _IDEMPOTENCY_CACHE.pop(oldest_key, None)
+        _IDEMPOTENCY_CACHE[(device_id, request_id)] = (now_mono, copy.deepcopy(payload))
 
 
 def _company_now(conn: Any, override_now: Optional[datetime.datetime] = None) -> Tuple[datetime.datetime, str]:
@@ -917,8 +973,27 @@ def process_kiosk_scan(
     image_data: str,
     liveness_frames: Optional[List[str]] = None,
     now_override: Optional[datetime.datetime] = None,
+    request_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Process Kiosk webcam frame(s): detect -> multi-frame liveness -> match -> policy -> attendance + log."""
+    """Process Kiosk webcam frame(s):
+    Idempotency check -> Face Detection & Embedding -> Multi-Frame Liveness -> Identity Match
+    -> Durable Attendance Persistence (Transaction 1)
+    -> Isolated R1–R8 Anomaly Evaluation & Warning Creation (Transaction 2)
+    -> Return Attendance Success + Warning Information.
+
+    R1–R8 and holiday/weekend/window checks MUST NEVER block or roll back attendance persistence.
+    """
+    clean_request_id = (request_id or "").strip() or None
+    cached_replay = _get_idempotent_response(device.kiosk_device_id, clean_request_id)
+    if cached_replay is not None:
+        logger.info(
+            "kiosk_scan idempotent replay: device=%s request_id=%s action=%s",
+            device.kiosk_device_id,
+            clean_request_id,
+            cached_replay.get("action"),
+        )
+        return cached_replay
+
     t_start = time.perf_counter()
     engine = get_face_engine()
     policy = load_kiosk_runtime_policy(conn)
@@ -995,6 +1070,15 @@ def process_kiosk_scan(
             "cooldown_seconds": cooldown,
             "server_time": server_time_str,
             "timezone": tz_name,
+            "review_status": "none",
+            "needs_hr_review": False,
+            "work_classification": None,
+            "warnings": [],
+            "warning_rule_codes": [],
+            "has_warnings": False,
+            "warning_evaluation_status": "skipped",
+            "idempotent_replay": False,
+            "request_id": clean_request_id,
         }
 
     # Step 1: Decode primary image & run InsightFace detection + 512-d embedding extraction
@@ -1300,277 +1384,291 @@ def process_kiosk_scan(
                 "cooldown_seconds": 0,
                 "server_time": server_time_str,
                 "timezone": tz_name,
+                "review_status": "none",
+                "needs_hr_review": False,
+                "work_classification": None,
+                "warnings": [],
+                "warning_rule_codes": [],
+                "has_warnings": False,
+                "warning_evaluation_status": "skipped",
+                "idempotent_replay": False,
+                "request_id": clean_request_id,
             }
 
-        # Check approved leave covering today
-        leave_row = conn.execute(
-            """
-            SELECT request_id, leave_type FROM leave_requests
-            WHERE employee_id = ? AND status = 'approved'
-              AND from_date <= ? AND to_date >= ?
-            LIMIT 1
-            """,
-            (match.employee_id, work_date, work_date),
-        ).fetchone()
-        if leave_row:
-            msg = "Bạn đang có đơn nghỉ phép đã được duyệt hôm nay; hệ thống không tự ghi đè chấm công."
-            _insert_scan_log(
-                conn,
-                kiosk_device_id=device.kiosk_device_id,
-                employee_id=match.employee_id,
-                attendance_id=None,
-                similarity_score=match.best_score,
-                second_best_score=match.second_best_score,
-                liveness_status=liveness_info["status"],
-                liveness_score=liveness_info["score"],
-                model_name=engine.model_name,
-                model_version=engine.model_version,
-                action="none",
-                result="blocked",
-                failure_code="on_approved_leave",
-                message=msg,
-            )
-            conn.commit()
-            return {
-                "status": "attendance_blocked",
-                "recognized": True,
-                "action": "none",
-                "result": "blocked",
-                "failure_code": "on_approved_leave",
-                "message": msg,
-                "employee": matched_emp,
-                "attendance": None,
-                "similarity_score": match.best_score,
-                "liveness": liveness_info,
-                "cooldown_seconds": 0,
-                "server_time": server_time_str,
-                "timezone": tz_name,
-            }
+        # Non-blocking contextual classification (NEVER rejects attendance on holidays, weekends, or leaves!)
+        # Fetch ALL approved leaves on work_date so full_day vs hourly leaves are handled accurately.
+        try:
+            approved_leave_rows = conn.execute(
+                """
+                SELECT request_id, leave_type, COALESCE(leave_unit, 'full_day') AS leave_unit,
+                       start_time, end_time, leave_hours
+                FROM leave_requests
+                WHERE employee_id = ? AND status = 'approved'
+                  AND from_date <= ? AND to_date >= ?
+                ORDER BY request_id ASC
+                """,
+                (match.employee_id, work_date, work_date),
+            ).fetchall()
+        except Exception:
+            if is_postgres_connection(conn):
+                conn.rollback()
+            approved_leave_rows = conn.execute(
+                """
+                SELECT request_id, leave_type, 'full_day' AS leave_unit,
+                       NULL AS start_time, NULL AS end_time, NULL AS leave_hours
+                FROM leave_requests
+                WHERE employee_id = ? AND status = 'approved'
+                  AND from_date <= ? AND to_date >= ?
+                ORDER BY request_id ASC
+                """,
+                (match.employee_id, work_date, work_date),
+            ).fetchall()
 
-        # Check holiday / weekend without approved overtime
+        full_day_leave_row = None
+        hourly_leave_rows: List[Dict[str, Any]] = []
+        for lr in approved_leave_rows:
+            lr_unit = str(lr["leave_unit"] or "full_day")
+            if lr_unit == "hourly" and lr["start_time"] and lr["end_time"]:
+                hourly_leave_rows.append(
+                    {
+                        "request_id": int(lr["request_id"]),
+                        "leave_type": str(lr["leave_type"]),
+                        "start_time": str(lr["start_time"])[:5],
+                        "end_time": str(lr["end_time"])[:5],
+                        "leave_hours": float(lr["leave_hours"] or 0.0),
+                    }
+                )
+            elif full_day_leave_row is None:
+                full_day_leave_row = lr
+
+        now_hhmm = now_local.strftime("%H:%M")
+        now_minutes = now_time.hour * 60 + now_time.minute
+        active_hourly_conflict = None
+        for hlr in hourly_leave_rows:
+            # Strictly inside approved hourly leave window -> non-blocking warning for HR review.
+            # Boundary punches (e.g. checking in at 10:30 after 08:30-10:30 leave, or checking out at 14:00 before 14:00-17:30 leave)
+            # are valid normal attendance events and must NOT trigger a conflict warning.
+            if hlr["start_time"] < now_hhmm < hlr["end_time"]:
+                active_hourly_conflict = hlr
+                break
+
+        def _is_checkin_covered_by_hourly_leave() -> bool:
+            for hlr in hourly_leave_rows:
+                s_min = parse_hhmm_to_minutes(hlr["start_time"])
+                e_min = parse_hhmm_to_minutes(hlr["end_time"])
+                if s_min <= 8 * 60 + 30:
+                    eff_start = 13 * 60 if (12 * 60 <= e_min < 13 * 60) else e_min
+                    if now_minutes <= eff_start + 30:
+                        return True
+            return False
+
+        def _is_checkout_covered_by_hourly_leave() -> bool:
+            checkout_earliest_min = checkout_earliest.hour * 60 + checkout_earliest.minute
+            for hlr in hourly_leave_rows:
+                s_min = parse_hhmm_to_minutes(hlr["start_time"])
+                e_min = parse_hhmm_to_minutes(hlr["end_time"])
+                eff_leave_start = 12 * 60 if s_min == 13 * 60 else s_min
+                if e_min >= min(checkout_earliest_min, 17 * 60) and now_minutes >= eff_leave_start - 5:
+                    return True
+            return False
+
         holiday_row = conn.execute("SELECT name FROM holidays WHERE holiday_date = ?", (work_date,)).fetchone()
         is_weekend = now_local.weekday() >= 5
+        ot_row = None
         if holiday_row or is_weekend:
             ot_row = conn.execute(
                 "SELECT id FROM overtime_requests WHERE employee_id = ? AND work_date = ? AND status = 'approved' LIMIT 1",
                 (match.employee_id, work_date),
             ).fetchone()
-            if not ot_row:
-                reason_lbl = f"ngày nghỉ lễ ({holiday_row['name']})" if holiday_row else "ngày cuối tuần"
-                msg = f"Hôm nay là {reason_lbl} chưa có đơn làm thêm được duyệt; liên hệ HR nếu cần ghi nhận."
-                _insert_scan_log(
-                    conn,
-                    kiosk_device_id=device.kiosk_device_id,
-                    employee_id=match.employee_id,
-                    attendance_id=None,
-                    similarity_score=match.best_score,
-                    second_best_score=match.second_best_score,
-                    liveness_status=liveness_info["status"],
-                    liveness_score=liveness_info["score"],
-                    model_name=engine.model_name,
-                    model_version=engine.model_version,
-                    action="none",
-                    result="blocked",
-                    failure_code="holiday_or_weekend",
-                    message=msg,
-                )
-                conn.commit()
-                return {
-                    "status": "attendance_blocked",
-                    "recognized": True,
-                    "action": "none",
-                    "result": "blocked",
-                    "failure_code": "holiday_or_weekend",
-                    "message": msg,
-                    "employee": matched_emp,
-                    "attendance": None,
-                    "similarity_score": match.best_score,
-                    "liveness": liveness_info,
-                    "cooldown_seconds": 0,
-                    "server_time": server_time_str,
-                    "timezone": tz_name,
+
+        contextual_warnings: List[Dict[str, Any]] = []
+        unscheduled_offday = False
+        holiday_name = str(holiday_row["name"]) if holiday_row else None
+
+        if holiday_row:
+            if ot_row:
+                work_classification = "holiday_approved_schedule"
+            else:
+                work_classification = "holiday_unscheduled"
+                unscheduled_offday = True
+        elif is_weekend:
+            if ot_row:
+                work_classification = "weekend_approved_schedule"
+            else:
+                work_classification = "weekend_unscheduled"
+                unscheduled_offday = True
+        elif full_day_leave_row:
+            work_classification = "on_approved_leave_punch"
+        elif active_hourly_conflict:
+            work_classification = "on_approved_hourly_leave_punch"
+        else:
+            work_classification = "regular_workday"
+
+        if full_day_leave_row:
+            contextual_warnings.append(
+                {
+                    "anomaly_id": None,
+                    "rule_code": "ON_APPROVED_LEAVE_CONFLICT",
+                    "anomaly_type": "approved_leave_punch",
+                    "severity": "medium",
+                    "title": "Chấm công trong ngày có đơn nghỉ phép đã duyệt",
+                    "message": (
+                        "Cảnh báo: Nhân viên đang có đơn nghỉ phép nguyên ngày đã được duyệt. "
+                        "Bản ghi chấm công thực tế đã được lưu và đang chờ HR/Manager xem xét."
+                    ),
+                    "review_status": "pending_review",
+                    "needs_hr_review": True,
+                    "source": "attendance_event",
                 }
+            )
+        elif active_hourly_conflict:
+            contextual_warnings.append(
+                {
+                    "anomaly_id": None,
+                    "rule_code": "ON_APPROVED_HOURLY_LEAVE_CONFLICT",
+                    "anomaly_type": "approved_hourly_leave_punch",
+                    "severity": "low",
+                    "title": "Chấm công trong khoảng giờ nghỉ phép đã duyệt",
+                    "message": (
+                        f"Cảnh báo: Thời điểm chấm công ({now_hhmm}) nằm trong khung giờ nghỉ phép đã duyệt "
+                        f"({active_hourly_conflict['start_time']}–{active_hourly_conflict['end_time']}). "
+                        "Bản ghi chấm công thực tế đã được lưu và đang chờ HR/Manager xem xét."
+                    ),
+                    "review_status": "pending_review",
+                    "needs_hr_review": True,
+                    "source": "attendance_event",
+                }
+            )
 
         att_row = conn.execute(
             f"SELECT id, work_date, check_in, check_out, status, source FROM attendance WHERE employee_id = ? AND work_date = ?{lock_suffix}",
             (match.employee_id, work_date),
         ).fetchone()
 
-        # CASE A: First scan of the day -> Check-in (must fall within configured check-in window)
+        persisted_action: Optional[str] = None
+        persisted_att_id: Optional[int] = None
+        persisted_check_in: Optional[str] = None
+        persisted_check_out: Optional[str] = None
+        persisted_source: str = "face_kiosk"
+        now_naive = now_local.replace(tzinfo=None)
+
+        # CASE A: No attendance row yet -> Persist CHECK-IN (NEVER block on time window / weekend / holiday!)
         if att_row is None:
-            if not (checkin_start <= now_time <= checkin_end):
-                msg = (
-                    f"Chưa có dữ liệu Check-in hôm nay và hiện ngoài khung giờ Check-in hợp lệ "
-                    f"({policy['checkin_window_start']}–{policy['checkin_window_end']}). Liên hệ HR để đối soát."
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO attendance (employee_id, work_date, check_in, check_out, status, source)
+                    VALUES (?, ?, ?, NULL, 'present', 'face_kiosk')
+                    """,
+                    (match.employee_id, work_date, server_time_str),
                 )
-                _insert_scan_log(
-                    conn,
-                    kiosk_device_id=device.kiosk_device_id,
-                    employee_id=match.employee_id,
-                    attendance_id=None,
-                    similarity_score=match.best_score,
-                    second_best_score=match.second_best_score,
-                    liveness_status=liveness_info["status"],
-                    liveness_score=liveness_info["score"],
-                    model_name=engine.model_name,
-                    model_version=engine.model_version,
-                    action="none",
-                    result="blocked",
-                    failure_code="outside_checkin_window",
-                    message=msg,
-                )
-                conn.commit()
+            except DB_INTEGRITY_ERRORS:
+                # Concurrent retry race hit UNIQUE(employee_id, work_date) -> return existing record safely
+                conn.rollback()
+                existing_after_race = conn.execute(
+                    "SELECT id, work_date, check_in, check_out, status, source FROM attendance WHERE employee_id = ? AND work_date = ?",
+                    (match.employee_id, work_date),
+                ).fetchone()
+                ci_race = str(existing_after_race["check_in"])[:19] if existing_after_race and existing_after_race["check_in"] else server_time_str
+                msg = f"Bạn đã chấm công vào trước đó lúc {ci_race[11:19]}."
                 return {
-                    "status": "attendance_blocked",
+                    "status": "attendance_already_completed",
                     "recognized": True,
                     "action": "none",
-                    "result": "blocked",
-                    "failure_code": "outside_checkin_window",
+                    "result": "duplicate",
+                    "failure_code": "duplicate_checkin",
                     "message": msg,
                     "employee": matched_emp,
-                    "attendance": None,
+                    "attendance": dict(existing_after_race) if existing_after_race else None,
                     "similarity_score": match.best_score,
                     "liveness": liveness_info,
-                    "cooldown_seconds": 0,
+                    "cooldown_seconds": int(policy["employee_cooldown_seconds"]),
                     "server_time": server_time_str,
                     "timezone": tz_name,
+                    "review_status": "none",
+                    "needs_hr_review": False,
+                    "work_classification": work_classification,
+                    "warnings": [],
+                    "warning_rule_codes": [],
+                    "has_warnings": False,
+                    "warning_evaluation_status": "skipped",
+                    "idempotent_replay": False,
+                    "request_id": clean_request_id,
                 }
 
-            cur = conn.execute(
+            att_id_raw = cur.lastrowid
+            if att_id_raw is None:
+                ref_row = conn.execute(
+                    "SELECT id FROM attendance WHERE employee_id = ? AND work_date = ?",
+                    (match.employee_id, work_date),
+                ).fetchone()
+                persisted_att_id = int(ref_row["id"]) if ref_row else None
+            else:
+                persisted_att_id = int(att_id_raw)
+
+            persisted_action = "check_in"
+            persisted_check_in = server_time_str
+            persisted_check_out = None
+            persisted_source = "face_kiosk"
+
+            if not (checkin_start <= now_time <= checkin_end) and not _is_checkin_covered_by_hourly_leave():
+                contextual_warnings.append(
+                    {
+                        "anomaly_id": None,
+                        "rule_code": "OUTSIDE_CHECKIN_WINDOW",
+                        "anomaly_type": "outside_checkin_window",
+                        "severity": "low",
+                        "title": "Chấm công vào ngoài khung giờ tiêu chuẩn",
+                        "message": (
+                            f"Cảnh báo: Chấm công vào lúc {now_local.strftime('%H:%M')} nằm ngoài khung giờ tiêu chuẩn "
+                            f"({policy['checkin_window_start']}–{policy['checkin_window_end']}). "
+                            "Bản ghi đã được lưu và đang chờ HR/Manager xem xét."
+                        ),
+                        "review_status": "pending_review",
+                        "needs_hr_review": True,
+                        "source": "attendance_event",
+                    }
+                )
+
+        # CASE B: Existing row has neither check_in nor check_out (e.g. holiday/weekend/on_leave placeholder) -> Persist CHECK-IN!
+        elif not att_row["check_in"] and not att_row["check_out"]:
+            conn.execute(
                 """
-                INSERT INTO attendance (employee_id, work_date, check_in, check_out, status, source)
-                VALUES (?, ?, ?, NULL, 'present', 'face_kiosk')
+                UPDATE attendance
+                SET check_in = ?, status = 'present', source = 'face_kiosk'
+                WHERE id = ?
                 """,
-                (match.employee_id, work_date, server_time_str),
+                (server_time_str, int(att_row["id"])),
             )
-            att_id = cur.lastrowid
-            msg = f"Chấm công vào (CHECK-IN) thành công lúc {now_local.strftime('%H:%M:%S')}."
-            _insert_scan_log(
-                conn,
-                kiosk_device_id=device.kiosk_device_id,
-                employee_id=match.employee_id,
-                attendance_id=att_id,
-                similarity_score=match.best_score,
-                second_best_score=match.second_best_score,
-                liveness_status=liveness_info["status"],
-                liveness_score=liveness_info["score"],
-                model_name=engine.model_name,
-                model_version=engine.model_version,
-                action="check_in",
-                result="success",
-                failure_code=None,
-                message=msg,
-            )
-            conn.commit()
-            if now_override is None:
-                _record_employee_cooldown(match.employee_id)
-            logger.info(
-                "kiosk_scan success: device=%s action=check_in emp=%s sim=%.4f liveness=%s(%s) elapsed_ms=%.1f",
-                device.kiosk_device_id,
-                match.employee_id,
-                match.best_score or 0.0,
-                liveness_info.get("status"),
-                liveness_info.get("score"),
-                (time.perf_counter() - t_start) * 1000.0,
-            )
-            return {
-                "status": "recognition_success",
-                "recognized": True,
-                "action": "check_in",
-                "result": "success",
-                "failure_code": None,
-                "message": msg,
-                "employee": matched_emp,
-                "attendance": {
-                    "id": att_id,
-                    "work_date": work_date,
-                    "check_in": server_time_str,
-                    "check_out": None,
-                    "status": "present",
-                    "source": "face_kiosk",
-                },
-                "similarity_score": match.best_score,
-                "liveness": liveness_info,
-                "cooldown_seconds": int(policy["employee_cooldown_seconds"]),
-                "server_time": server_time_str,
-                "timezone": tz_name,
-            }
+            persisted_att_id = int(att_row["id"])
+            persisted_action = "check_in"
+            persisted_check_in = server_time_str
+            persisted_check_out = None
+            persisted_source = "face_kiosk"
 
-        # Existing attendance row checks — NEVER overwrite non-present or HR-managed rows
-        existing_status = str(att_row["status"])
-        existing_source = str(att_row["source"])
-        if existing_status != "present":
-            msg = f"Bản ghi ngày {work_date} đang ở trạng thái '{existing_status}'; hệ thống không tự ghi đè."
-            _insert_scan_log(
-                conn,
-                kiosk_device_id=device.kiosk_device_id,
-                employee_id=match.employee_id,
-                attendance_id=int(att_row["id"]),
-                similarity_score=match.best_score,
-                second_best_score=match.second_best_score,
-                liveness_status=liveness_info["status"],
-                liveness_score=liveness_info["score"],
-                model_name=engine.model_name,
-                model_version=engine.model_version,
-                action="none",
-                result="blocked",
-                failure_code="attendance_status_conflict",
-                message=msg,
-            )
-            conn.commit()
-            return {
-                "status": "attendance_blocked",
-                "recognized": True,
-                "action": "none",
-                "result": "blocked",
-                "failure_code": "attendance_status_conflict",
-                "message": msg,
-                "employee": matched_emp,
-                "attendance": None,
-                "similarity_score": match.best_score,
-                "liveness": liveness_info,
-                "cooldown_seconds": 0,
-                "server_time": server_time_str,
-                "timezone": tz_name,
-            }
+            if not (checkin_start <= now_time <= checkin_end) and not _is_checkin_covered_by_hourly_leave():
+                contextual_warnings.append(
+                    {
+                        "anomaly_id": None,
+                        "rule_code": "OUTSIDE_CHECKIN_WINDOW",
+                        "anomaly_type": "outside_checkin_window",
+                        "severity": "low",
+                        "title": "Chấm công vào ngoài khung giờ tiêu chuẩn",
+                        "message": (
+                            f"Cảnh báo: Chấm công vào lúc {now_local.strftime('%H:%M')} nằm ngoài khung giờ tiêu chuẩn "
+                            f"({policy['checkin_window_start']}–{policy['checkin_window_end']}). "
+                            "Bản ghi đã được lưu và đang chờ HR/Manager xem xét."
+                        ),
+                        "review_status": "pending_review",
+                        "needs_hr_review": True,
+                        "source": "attendance_event",
+                    }
+                )
 
-        if existing_source not in ("face_kiosk", "biometric"):
-            msg = "Dữ liệu chấm công hôm nay đã được HR điều chỉnh/nhập thủ công; Kiosk không ghi đè."
-            _insert_scan_log(
-                conn,
-                kiosk_device_id=device.kiosk_device_id,
-                employee_id=match.employee_id,
-                attendance_id=int(att_row["id"]),
-                similarity_score=match.best_score,
-                second_best_score=match.second_best_score,
-                liveness_status=liveness_info["status"],
-                liveness_score=liveness_info["score"],
-                model_name=engine.model_name,
-                model_version=engine.model_version,
-                action="none",
-                result="blocked",
-                failure_code="hr_managed_record",
-                message=msg,
-            )
-            conn.commit()
-            return {
-                "status": "attendance_blocked",
-                "recognized": True,
-                "action": "none",
-                "result": "blocked",
-                "failure_code": "hr_managed_record",
-                "message": msg,
-                "employee": matched_emp,
-                "attendance": None,
-                "similarity_score": match.best_score,
-                "liveness": liveness_info,
-                "cooldown_seconds": 0,
-                "server_time": server_time_str,
-                "timezone": tz_name,
-            }
-
-        # Both check_in and check_out already recorded
-        if att_row["check_in"] and att_row["check_out"]:
+        # CASE C: Both check_in and check_out already recorded -> anti-duplicate protection
+        elif att_row["check_in"] and att_row["check_out"]:
+            existing_status = str(att_row["status"])
+            existing_source = str(att_row["source"])
             msg = f"Bạn đã hoàn thành cả Check-in ({str(att_row['check_in'])[11:19]}) và Check-out ({str(att_row['check_out'])[11:19]}) hôm nay."
             _insert_scan_log(
                 conn,
@@ -1604,196 +1702,212 @@ def process_kiosk_scan(
                     "check_out": str(att_row["check_out"]),
                     "status": existing_status,
                     "source": existing_source,
+                    "work_classification": work_classification,
+                    "review_status": "none",
                 },
                 "similarity_score": match.best_score,
                 "liveness": liveness_info,
                 "cooldown_seconds": int(policy["employee_cooldown_seconds"]),
                 "server_time": server_time_str,
                 "timezone": tz_name,
+                "review_status": "none",
+                "needs_hr_review": False,
+                "work_classification": work_classification,
+                "warnings": [],
+                "warning_rule_codes": [],
+                "has_warnings": False,
+                "warning_evaluation_status": "skipped",
+                "idempotent_replay": False,
+                "request_id": clean_request_id,
             }
 
-        # Row exists with missing check_in (cannot check-out before check-in)
-        if not att_row["check_in"]:
-            msg = "Bản ghi hôm nay thiếu giờ Check-in; không thể tự Check-out. Vui lòng liên hệ HR."
-            _insert_scan_log(
-                conn,
-                kiosk_device_id=device.kiosk_device_id,
-                employee_id=match.employee_id,
-                attendance_id=int(att_row["id"]),
-                similarity_score=match.best_score,
-                second_best_score=match.second_best_score,
-                liveness_status=liveness_info["status"],
-                liveness_score=liveness_info["score"],
-                model_name=engine.model_name,
-                model_version=engine.model_version,
-                action="none",
-                result="blocked",
-                failure_code="missing_checkin",
-                message=msg,
-            )
-            conn.commit()
-            return {
-                "status": "attendance_blocked",
-                "recognized": True,
-                "action": "none",
-                "result": "blocked",
-                "failure_code": "missing_checkin",
-                "message": msg,
-                "employee": matched_emp,
-                "attendance": None,
-                "similarity_score": match.best_score,
-                "liveness": liveness_info,
-                "cooldown_seconds": 0,
-                "server_time": server_time_str,
-                "timezone": tz_name,
-            }
-
-        # Check-in exists, check_out is NULL -> verify min elapsed time & valid checkout window
-        ci_str = str(att_row["check_in"])[:19]
-        ci_naive = datetime.datetime.strptime(ci_str, "%Y-%m-%d %H:%M:%S")
-        now_naive = now_local.replace(tzinfo=None)
-        elapsed_minutes = (now_naive - ci_naive).total_seconds() / 60.0
-
-        if elapsed_minutes < min_checkout_mins:
-            msg = f"Bạn đã chấm công vào trước đó lúc {ci_str[11:19]}."
-            _insert_scan_log(
-                conn,
-                kiosk_device_id=device.kiosk_device_id,
-                employee_id=match.employee_id,
-                attendance_id=int(att_row["id"]),
-                similarity_score=match.best_score,
-                second_best_score=match.second_best_score,
-                liveness_status=liveness_info["status"],
-                liveness_score=liveness_info["score"],
-                model_name=engine.model_name,
-                model_version=engine.model_version,
-                action="none",
-                result="duplicate",
-                failure_code="duplicate_checkin",
-                message=msg,
-            )
-            conn.commit()
-            return {
-                "status": "attendance_already_completed",
-                "recognized": True,
-                "action": "none",
-                "result": "duplicate",
-                "failure_code": "duplicate_checkin",
-                "message": msg,
-                "employee": matched_emp,
-                "attendance": {
-                    "id": int(att_row["id"]),
-                    "work_date": work_date,
-                    "check_in": ci_str,
-                    "check_out": None,
-                    "status": existing_status,
-                    "source": existing_source,
-                },
-                "similarity_score": match.best_score,
-                "liveness": liveness_info,
-                "cooldown_seconds": int(policy["employee_cooldown_seconds"]),
-                "server_time": server_time_str,
-                "timezone": tz_name,
-            }
-
-        if now_time < checkout_earliest:
-            msg = f"Bạn đã Check-in lúc {ci_str[11:19]}. Khung giờ Check-out hợp lệ bắt đầu từ {policy['checkout_earliest_time']}."
-            _insert_scan_log(
-                conn,
-                kiosk_device_id=device.kiosk_device_id,
-                employee_id=match.employee_id,
-                attendance_id=int(att_row["id"]),
-                similarity_score=match.best_score,
-                second_best_score=match.second_best_score,
-                liveness_status=liveness_info["status"],
-                liveness_score=liveness_info["score"],
-                model_name=engine.model_name,
-                model_version=engine.model_version,
-                action="none",
-                result="blocked",
-                failure_code="checkout_too_early",
-                message=msg,
-            )
-            conn.commit()
-            return {
-                "status": "attendance_blocked",
-                "recognized": True,
-                "action": "none",
-                "result": "blocked",
-                "failure_code": "checkout_too_early",
-                "message": msg,
-                "employee": matched_emp,
-                "attendance": None,
-                "similarity_score": match.best_score,
-                "liveness": liveness_info,
-                "cooldown_seconds": 0,
-                "server_time": server_time_str,
-                "timezone": tz_name,
-            }
-
-        # Valid CHECK-OUT
-        upd = conn.execute(
-            "UPDATE attendance SET check_out = ? WHERE id = ? AND check_out IS NULL",
-            (server_time_str, int(att_row["id"])),
-        )
-        if upd.rowcount != 1:
-            conn.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Bản ghi chấm công đã được cập nhật đồng thời. Vui lòng thử lại.",
+        # CASE D: Existing row has check_out but missing check_in (R2 edge case) -> persist safely without blocking
+        elif not att_row["check_in"] and att_row["check_out"]:
+            co_str = str(att_row["check_out"])[:19]
+            co_naive = datetime.datetime.strptime(co_str, "%Y-%m-%d %H:%M:%S")
+            if now_naive <= co_naive:
+                conn.execute(
+                    "UPDATE attendance SET check_in = ?, status = 'present' WHERE id = ?",
+                    (server_time_str, int(att_row["id"])),
+                )
+                persisted_check_in = server_time_str
+                persisted_check_out = co_str
+                persisted_action = "check_in"
+            else:
+                # Preserve DB constraint check_out >= check_in while recording the later scan
+                conn.execute(
+                    "UPDATE attendance SET check_in = ?, check_out = ?, status = 'present' WHERE id = ?",
+                    (co_str, server_time_str, int(att_row["id"])),
+                )
+                persisted_check_in = co_str
+                persisted_check_out = server_time_str
+                persisted_action = "check_out"
+            persisted_att_id = int(att_row["id"])
+            persisted_source = str(att_row["source"])
+            contextual_warnings.append(
+                {
+                    "anomaly_id": None,
+                    "rule_code": "MISSING_CHECKIN_RECONCILE",
+                    "anomaly_type": "missing_punch",
+                    "severity": "medium",
+                    "title": "Bản ghi trước đó thiếu giờ Check-in",
+                    "message": (
+                        "Cảnh báo: Bản ghi ngày hôm nay trước đó thiếu giờ Check-in. "
+                        "Hệ thống đã lưu lượt chấm công thực tế và chuyển HR/Manager đối soát."
+                    ),
+                    "review_status": "pending_review",
+                    "needs_hr_review": True,
+                    "source": "attendance_event",
+                }
             )
 
-        msg = f"Chấm công ra (CHECK-OUT) thành công lúc {now_local.strftime('%H:%M:%S')}."
+        # CASE E: check_in exists, check_out is NULL -> Anti-bounce duplicate guard, then Persist CHECK-OUT!
+        else:
+            existing_status = str(att_row["status"])
+            existing_source = str(att_row["source"])
+            ci_str = str(att_row["check_in"])[:19]
+            ci_naive = datetime.datetime.strptime(ci_str, "%Y-%m-%d %H:%M:%S")
+            elapsed_minutes = (now_naive - ci_naive).total_seconds() / 60.0
+
+            if elapsed_minutes < min_checkout_mins:
+                msg = f"Bạn đã chấm công vào trước đó lúc {ci_str[11:19]}."
+                _insert_scan_log(
+                    conn,
+                    kiosk_device_id=device.kiosk_device_id,
+                    employee_id=match.employee_id,
+                    attendance_id=int(att_row["id"]),
+                    similarity_score=match.best_score,
+                    second_best_score=match.second_best_score,
+                    liveness_status=liveness_info["status"],
+                    liveness_score=liveness_info["score"],
+                    model_name=engine.model_name,
+                    model_version=engine.model_version,
+                    action="none",
+                    result="duplicate",
+                    failure_code="duplicate_checkin",
+                    message=msg,
+                )
+                conn.commit()
+                return {
+                    "status": "attendance_already_completed",
+                    "recognized": True,
+                    "action": "none",
+                    "result": "duplicate",
+                    "failure_code": "duplicate_checkin",
+                    "message": msg,
+                    "employee": matched_emp,
+                    "attendance": {
+                        "id": int(att_row["id"]),
+                        "work_date": work_date,
+                        "check_in": ci_str,
+                        "check_out": None,
+                        "status": existing_status,
+                        "source": existing_source,
+                        "work_classification": work_classification,
+                        "review_status": "none",
+                    },
+                    "similarity_score": match.best_score,
+                    "liveness": liveness_info,
+                    "cooldown_seconds": int(policy["employee_cooldown_seconds"]),
+                    "server_time": server_time_str,
+                    "timezone": tz_name,
+                    "review_status": "none",
+                    "needs_hr_review": False,
+                    "work_classification": work_classification,
+                    "warnings": [],
+                    "warning_rule_codes": [],
+                    "has_warnings": False,
+                    "warning_evaluation_status": "skipped",
+                    "idempotent_replay": False,
+                    "request_id": clean_request_id,
+                }
+
+            # Persist CHECK-OUT (NEVER block on early checkout, low hours R3, weekend R7, etc.!)
+            upd = conn.execute(
+                "UPDATE attendance SET check_out = ?, status = 'present' WHERE id = ? AND check_out IS NULL",
+                (server_time_str, int(att_row["id"])),
+            )
+            if upd.rowcount != 1:
+                # Concurrent checkout already succeeded -> return existing record cleanly instead of duplicating
+                conn.rollback()
+                fresh = conn.execute(
+                    "SELECT id, work_date, check_in, check_out, status, source FROM attendance WHERE id = ?",
+                    (int(att_row["id"]),),
+                ).fetchone()
+                msg = "Bạn đã hoàn thành chấm công ra trước đó."
+                return {
+                    "status": "attendance_already_completed",
+                    "recognized": True,
+                    "action": "none",
+                    "result": "duplicate",
+                    "failure_code": "already_completed",
+                    "message": msg,
+                    "employee": matched_emp,
+                    "attendance": dict(fresh) if fresh else None,
+                    "similarity_score": match.best_score,
+                    "liveness": liveness_info,
+                    "cooldown_seconds": int(policy["employee_cooldown_seconds"]),
+                    "server_time": server_time_str,
+                    "timezone": tz_name,
+                    "review_status": "none",
+                    "needs_hr_review": False,
+                    "work_classification": work_classification,
+                    "warnings": [],
+                    "warning_rule_codes": [],
+                    "has_warnings": False,
+                    "warning_evaluation_status": "skipped",
+                    "idempotent_replay": False,
+                    "request_id": clean_request_id,
+                }
+
+            persisted_att_id = int(att_row["id"])
+            persisted_action = "check_out"
+            persisted_check_in = ci_str
+            persisted_check_out = server_time_str
+            persisted_source = existing_source
+
+            if now_time < checkout_earliest and not _is_checkout_covered_by_hourly_leave():
+                contextual_warnings.append(
+                    {
+                        "anomaly_id": None,
+                        "rule_code": "EARLY_CHECKOUT",
+                        "anomaly_type": "early_checkout",
+                        "severity": "low",
+                        "title": "Chấm công ra trước mốc giờ tiêu chuẩn",
+                        "message": (
+                            f"Cảnh báo: Chấm công ra lúc {now_local.strftime('%H:%M')} sớm hơn mốc tiêu chuẩn "
+                            f"({policy['checkout_earliest_time']}). "
+                            "Bản ghi đã được lưu và đang chờ HR/Manager xem xét."
+                        ),
+                        "review_status": "pending_review",
+                        "needs_hr_review": True,
+                        "source": "attendance_event",
+                    }
+                )
+
+        # Persist scan log & DURABLY COMMIT Transaction 1 BEFORE running any R1–R8 anomaly evaluation!
+        if persisted_action == "check_in":
+            msg = f"Chấm công vào (CHECK-IN) thành công lúc {now_local.strftime('%H:%M:%S')}."
+        else:
+            msg = f"Chấm công ra (CHECK-OUT) thành công lúc {now_local.strftime('%H:%M:%S')}."
+
         _insert_scan_log(
             conn,
             kiosk_device_id=device.kiosk_device_id,
             employee_id=match.employee_id,
-            attendance_id=int(att_row["id"]),
+            attendance_id=persisted_att_id,
             similarity_score=match.best_score,
             second_best_score=match.second_best_score,
             liveness_status=liveness_info["status"],
             liveness_score=liveness_info["score"],
             model_name=engine.model_name,
             model_version=engine.model_version,
-            action="check_out",
+            action=persisted_action,
             result="success",
             failure_code=None,
             message=msg,
         )
         conn.commit()
-        if now_override is None:
-            _record_employee_cooldown(match.employee_id)
-        logger.info(
-            "kiosk_scan success: device=%s action=check_out emp=%s sim=%.4f liveness=%s(%s) elapsed_ms=%.1f",
-            device.kiosk_device_id,
-            match.employee_id,
-            match.best_score or 0.0,
-            liveness_info.get("status"),
-            liveness_info.get("score"),
-            (time.perf_counter() - t_start) * 1000.0,
-        )
-        return {
-            "status": "recognition_success",
-            "recognized": True,
-            "action": "check_out",
-            "result": "success",
-            "failure_code": None,
-            "message": msg,
-            "employee": matched_emp,
-            "attendance": {
-                "id": int(att_row["id"]),
-                "work_date": work_date,
-                "check_in": ci_str,
-                "check_out": server_time_str,
-                "status": existing_status,
-                "source": existing_source,
-            },
-            "similarity_score": match.best_score,
-            "liveness": liveness_info,
-            "cooldown_seconds": int(policy["employee_cooldown_seconds"]),
-            "server_time": server_time_str,
-            "timezone": tz_name,
-        }
     except HTTPException:
         raise
     except Exception:
@@ -1813,3 +1927,215 @@ def process_kiosk_scan(
             similarity_score=match.best_score,
             second_best_score=match.second_best_score,
         )
+
+    # Attendance is now DURABLY COMMITTED. Record cooldown before post-processing.
+    if now_override is None:
+        _record_employee_cooldown(match.employee_id)
+
+    # =========================================================================
+    # Step 7 (ISOLATED TRANSACTION 2): Evaluate R1–R8 & Create Warnings/Anomalies
+    # Fault-isolated: ANY exception here MUST NEVER roll back or lose attendance!
+    # =========================================================================
+    rule_warnings: List[Dict[str, Any]] = []
+    warning_eval_status = "ok"
+    try:
+        rule_warnings = evaluate_employee_anomalies_post_attendance(
+            conn,
+            employee_id=match.employee_id,
+            department_id=match.department_id,
+            period=work_date[:7],
+            work_date=work_date,
+        )
+    except Exception:
+        warning_eval_status = "failed"
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logger.exception(
+            "Post-attendance R1–R8 evaluation failed (attendance_id=%s ALREADY COMMITTED and preserved!)",
+            persisted_att_id,
+        )
+
+    # Merge R1–R8 warnings with contextual attendance event warnings (deduplicate R7 cleanly)
+    merged_warnings: List[Dict[str, Any]] = list(rule_warnings)
+    seen_codes = {str(w.get("rule_code")) for w in merged_warnings}
+
+    if unscheduled_offday:
+        offday_label = f"ngày nghỉ lễ ({holiday_name})" if holiday_name else "ngày cuối tuần (Chủ Nhật/Thứ Bảy)"
+        if "R7" not in seen_codes:
+            merged_warnings.append(
+                {
+                    "anomaly_id": None,
+                    "rule_code": "R7",
+                    "anomaly_type": "weekend_punch",
+                    "severity": "low",
+                    "title": "Chấm công ngày nghỉ/lễ chưa có lịch phân công",
+                    "message": (
+                        f"Phát hiện bất thường R7 – Chấm công vào {offday_label} khi chưa có lịch phân công "
+                        "hoặc đơn làm thêm được duyệt. Bản ghi đã được lưu và đang chờ HR/Manager xem xét."
+                    ),
+                    "review_status": "pending_review",
+                    "needs_hr_review": True,
+                    "source": "attendance_event",
+                }
+            )
+            seen_codes.add("R7")
+
+    for cw in contextual_warnings:
+        code = str(cw.get("rule_code"))
+        if code not in seen_codes:
+            merged_warnings.append(cw)
+            seen_codes.add(code)
+
+    warning_rule_codes: List[str] = []
+    for w in merged_warnings:
+        code = str(w.get("rule_code") or "").strip()
+        if code and code not in warning_rule_codes:
+            warning_rule_codes.append(code)
+
+    has_warnings = len(merged_warnings) > 0
+    needs_hr_review = unscheduled_offday or any(bool(w.get("needs_hr_review")) for w in merged_warnings)
+    effective_review_status = "pending_review" if needs_hr_review else "none"
+
+    # =========================================================================
+    # Step 7B (ISOLATED TRANSACTION 3): Conditional Attendance Evidence Capture
+    # Stores image ONLY for valid committed attendance when required by policy
+    # (default: special cases like R1–R8 alerts, unscheduled/rest-day punches).
+    # Fault-isolated: image storage failure NEVER rolls back or loses attendance!
+    # =========================================================================
+    evidence_summary: Dict[str, Any] = {
+        "captured": False,
+        "evidence_id": None,
+        "upload_status": "not_required",
+        "trigger_reason": None,
+    }
+    try:
+        ev_policy = load_evidence_runtime_policy(conn)
+        should_cap, trigger_reason = should_capture_attendance_evidence(
+            ev_policy,
+            warning_rule_codes=warning_rule_codes,
+            work_classification=work_classification,
+            needs_hr_review=needs_hr_review,
+        )
+        if should_cap and persisted_att_id is not None and persisted_action in ("check_in", "check_out"):
+            ev_res = capture_and_store_attendance_evidence(
+                conn,
+                attendance_id=persisted_att_id,
+                employee_id=match.employee_id,
+                event_type=persisted_action,
+                image_data=image_data,
+                trigger_reason=trigger_reason,
+                evidence_type="face_snapshot",
+                captured_at=now_local,
+            )
+            evidence_summary = {
+                "captured": bool(ev_res.get("captured")),
+                "evidence_id": ev_res.get("evidence_id"),
+                "upload_status": ev_res.get("upload_status"),
+                "trigger_reason": ev_res.get("trigger_reason"),
+            }
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logger.exception(
+            "Attendance evidence capture failed unexpectedly (attendance_id=%s ALREADY COMMITTED and preserved!)",
+            persisted_att_id,
+        )
+        evidence_summary = {
+            "captured": False,
+            "evidence_id": None,
+            "upload_status": "failed",
+            "trigger_reason": "capture_exception",
+        }
+
+    # Link newly detected/refreshed anomaly_review_states to this attendance_id if absent
+    if persisted_att_id is not None and rule_warnings:
+        try:
+            linked_any = False
+            for rw in rule_warnings:
+                aid = rw.get("anomaly_id")
+                if aid is None:
+                    continue
+                exists_st = conn.execute(
+                    "SELECT anomaly_id, attendance_id FROM anomaly_review_states WHERE anomaly_id = ?",
+                    (int(aid),),
+                ).fetchone()
+                if exists_st is None:
+                    conn.execute(
+                        """
+                        INSERT INTO anomaly_review_states (anomaly_id, attendance_id, workflow_status)
+                        VALUES (?, ?, 'PENDING_REVIEW')
+                        """,
+                        (int(aid), persisted_att_id),
+                    )
+                    linked_any = True
+                elif exists_st["attendance_id"] is None:
+                    conn.execute(
+                        "UPDATE anomaly_review_states SET attendance_id = ? WHERE anomaly_id = ?",
+                        (persisted_att_id, int(aid)),
+                    )
+                    linked_any = True
+            if linked_any:
+                conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.exception("Failed linking anomaly_review_states for attendance_id=%s", persisted_att_id)
+
+    logger.info(
+        "kiosk_scan success: device=%s action=%s emp=%s sim=%.4f liveness=%s(%s) class=%s review=%s warnings=%s eval=%s ev=%s elapsed_ms=%.1f",
+        device.kiosk_device_id,
+        persisted_action,
+        match.employee_id,
+        match.best_score or 0.0,
+        liveness_info.get("status"),
+        liveness_info.get("score"),
+        work_classification,
+        effective_review_status,
+        warning_rule_codes,
+        warning_eval_status,
+        evidence_summary.get("upload_status"),
+        (time.perf_counter() - t_start) * 1000.0,
+    )
+
+    response_payload: Dict[str, Any] = {
+        "status": "recognition_success",
+        "recognized": True,
+        "action": persisted_action,
+        "result": "success",
+        "failure_code": None,
+        "message": msg,
+        "employee": matched_emp,
+        "attendance": {
+            "id": persisted_att_id,
+            "work_date": work_date,
+            "check_in": persisted_check_in,
+            "check_out": persisted_check_out,
+            "status": "present",
+            "source": persisted_source,
+            "work_classification": work_classification,
+            "review_status": effective_review_status,
+        },
+        "evidence": evidence_summary,
+        "similarity_score": match.best_score,
+        "liveness": liveness_info,
+        "cooldown_seconds": int(policy["employee_cooldown_seconds"]),
+        "server_time": server_time_str,
+        "timezone": tz_name,
+        "review_status": effective_review_status,
+        "needs_hr_review": needs_hr_review,
+        "work_classification": work_classification,
+        "warnings": merged_warnings,
+        "warning_rule_codes": warning_rule_codes,
+        "has_warnings": has_warnings,
+        "warning_evaluation_status": warning_eval_status,
+        "idempotent_replay": False,
+        "request_id": clean_request_id,
+    }
+    _store_idempotent_response(device.kiosk_device_id, clean_request_id, response_payload)
+    return response_payload

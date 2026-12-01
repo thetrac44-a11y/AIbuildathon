@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ApiError, apiFetch, getStoredToken, setStoredToken } from '../lib/api';
 import {
   getSupabaseClient,
@@ -6,6 +6,11 @@ import {
   PublicAuthConfig,
 } from '../lib/supabase';
 import { UserRole } from '../types/navigation';
+import {
+  buildAvailablePeriods,
+  getCurrentPeriodInVietnam,
+  PeriodOption,
+} from '../utils/periods';
 
 export interface AuthUser {
   user_id: string;
@@ -41,20 +46,14 @@ export interface ToastMessage {
   text: string;
 }
 
-export const AVAILABLE_PERIODS = [
-  { value: '2026-11', label: 'Tháng 11/2026' },
-  { value: '2026-10', label: 'Tháng 10/2026' },
-  { value: '2026-09', label: 'Tháng 09/2026' },
-  { value: '2026-08', label: 'Tháng 08/2026' },
-  { value: '2026-07', label: 'Tháng 07/2026' },
-  { value: '2026-06', label: 'Tháng 06/2026' },
-];
+export const AVAILABLE_PERIODS: PeriodOption[] = buildAvailablePeriods();
 
 interface AuthContextValue {
   user: AuthUser | null;
   isLoadingAuth: boolean;
   authConfig: PublicAuthConfig | null;
   selectedPeriod: string;
+  availablePeriods: PeriodOption[];
   setSelectedPeriod: (period: string) => void;
   login: (username: string, password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
@@ -69,12 +68,19 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export const AuthProvider: React.FC<{
   initialTestUser?: AuthUser | null;
+  initialPeriod?: string;
   children: React.ReactNode;
-}> = ({ initialTestUser, children }) => {
+}> = ({ initialTestUser, initialPeriod, children }) => {
   const [user, setUser] = useState<AuthUser | null>(initialTestUser ?? null);
   const [isLoadingAuth, setIsLoadingAuth] = useState<boolean>(initialTestUser === undefined);
   const [authConfig, setAuthConfig] = useState<PublicAuthConfig | null>(null);
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('2026-10');
+  const [selectedPeriod, setSelectedPeriod] = useState<string>(
+    () => initialPeriod ?? getCurrentPeriodInVietnam()
+  );
+  const availablePeriods = useMemo(
+    () => buildAvailablePeriods({ includePeriod: selectedPeriod }),
+    [selectedPeriod]
+  );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const dismissToast = useCallback((id: number) => {
@@ -237,6 +243,7 @@ export const AuthProvider: React.FC<{
         isLoadingAuth,
         authConfig,
         selectedPeriod,
+        availablePeriods,
         setSelectedPeriod,
         login,
         logout,

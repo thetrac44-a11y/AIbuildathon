@@ -295,10 +295,10 @@ export const NotificationBell: React.FC = () => {
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((prev) => !prev)}
-        className={`p-2 rounded-lg border transition-colors relative ${
+        className={`w-9 h-9 inline-flex items-center justify-center rounded-control border transition-colors relative ${
           open
             ? 'border-brand-blue bg-blue-50 text-brand-blue'
-            : 'border-brand-border bg-white text-slate-600 hover:bg-brand-bg'
+            : 'border-brand-border bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
         }`}
       >
         <Bell className="w-4 h-4" />

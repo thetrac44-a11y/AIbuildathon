@@ -87,8 +87,8 @@ export const DeviceActivationPage: React.FC<DeviceActivationPageProps> = ({
     return (
       <div className="ff-activation-page">
         <div className="ff-activation-card" style={{ textAlign: 'center' }}>
-          <Loader2 size={36} color="#126b60" className="animate-spin" style={{ margin: '0 auto 14px' }} />
-          <h1 style={{ margin: '0 0 8px', fontSize: 20, fontWeight: 800, color: '#123943' }}>
+          <Loader2 size={36} color="#2563EB" className="animate-spin" style={{ margin: '0 auto 14px' }} />
+          <h1 style={{ margin: '0 0 8px', fontSize: 20, fontWeight: 700, color: '#0F172A' }}>
             Đang kích hoạt thiết bị {deviceId}...
           </h1>
           <p className="ff-subtext">
@@ -110,15 +110,15 @@ export const DeviceActivationPage: React.FC<DeviceActivationPageProps> = ({
             <p className="ff-eyebrow" style={{ marginBottom: 2 }}>
               FACEFLOW · HR ATTENDANCE COPILOT (CHẾ ĐỘ QUẢN TRỊ VIÊN)
             </p>
-            <h1 style={{ margin: 0, fontSize: 21, fontWeight: 800, color: '#ffffff' }}>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: '#0f172a' }}>
               Thiết lập Thiết bị Kiosk Lần đầu
             </h1>
           </div>
         </div>
 
         <p className="ff-subtext" style={{ marginBottom: 18 }}>
-          Trang này chỉ dành cho <strong style={{ color: '#ffffff' }}>HR / Quản trị viên</strong> kích hoạt thiết bị lần đầu tiên.
-          Sau khi kích hoạt, máy chấm công tự động ghi nhớ phiên bằng <strong style={{ color: '#ffffff' }}>HttpOnly Cookie</strong> và
+          Trang này chỉ dành cho <strong style={{ color: '#0f172a' }}>HR / Quản trị viên</strong> kích hoạt thiết bị lần đầu tiên.
+          Sau khi kích hoạt, máy chấm công tự động ghi nhớ phiên bằng <strong style={{ color: '#0f172a' }}>HttpOnly Cookie</strong> và
           chuyển thẳng vào màn hình camera khi mở website hoặc khởi động lại trình duyệt.
         </p>
 
@@ -135,8 +135,8 @@ export const DeviceActivationPage: React.FC<DeviceActivationPageProps> = ({
               style={{
                 display: 'block',
                 fontSize: 13,
-                fontWeight: 700,
-                color: '#486772',
+                fontWeight: 600,
+                color: '#334155',
                 marginBottom: 6,
               }}
             >
@@ -145,7 +145,7 @@ export const DeviceActivationPage: React.FC<DeviceActivationPageProps> = ({
             <div style={{ position: 'relative' }}>
               <MonitorSmartphone
                 size={16}
-                color="#718d97"
+                color="#64748B"
                 style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)' }}
               />
               <input
@@ -168,8 +168,8 @@ export const DeviceActivationPage: React.FC<DeviceActivationPageProps> = ({
               style={{
                 display: 'block',
                 fontSize: 13,
-                fontWeight: 700,
-                color: '#486772',
+                fontWeight: 600,
+                color: '#334155',
                 marginBottom: 6,
               }}
             >
@@ -178,7 +178,7 @@ export const DeviceActivationPage: React.FC<DeviceActivationPageProps> = ({
             <div style={{ position: 'relative' }}>
               <KeyRound
                 size={16}
-                color="#718d97"
+                color="#64748B"
                 style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)' }}
               />
               <input
@@ -214,9 +214,9 @@ export const DeviceActivationPage: React.FC<DeviceActivationPageProps> = ({
           style={{
             marginTop: 20,
             paddingTop: 14,
-            borderTop: '1px solid #e6eff0',
+            borderTop: '1px solid #E2E8F0',
             fontSize: 12,
-            color: '#6b858e',
+            color: '#64748B',
             display: 'flex',
             justifyContent: 'space-between',
             gap: 10,

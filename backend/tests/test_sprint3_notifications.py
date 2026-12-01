@@ -518,7 +518,7 @@ def test_account_creation_and_attendance_update_notifications_matrix_f(sprint3_e
             for n in items
         )
 
-    # 2. HR adjusts attendance record of NV007 (DEPT_SALES)
+    # 2. Direct attendance editing is blocked (403 immutable); instead HR requests explanation on NV007 anomaly
     att_rows = client.get("/api/attendance?period=2026-10&search=NV007&page_size=5", headers=hr_hdr).json()["items"]
     target_att = next(r for r in att_rows if r["status"] == "present")
     att_id = target_att["id"]
@@ -531,27 +531,65 @@ def test_account_creation_and_attendance_update_notifications_matrix_f(sprint3_e
             "check_in": f"{work_date} 08:25:00",
             "check_out": f"{work_date} 17:35:00",
             "status": "present",
-            "reason": "Cập nhật dữ liệu máy chấm công bị trễ",
+            "reason": "Thử chỉnh sửa bản ghi gốc bị chặn",
         },
     )
-    assert r_adj.status_code == 200, r_adj.text
+    assert r_adj.status_code == 403, r_adj.text
 
-    # Affected employee (NV007), other HR (hr2), and Sales Manager (NV001) receive attendance_updated
-    for expected_hdr in (emp_hdr, hr2_hdr, mgr_sales_hdr):
+    # Create/pick an employee anomaly for NV007 and trigger explanation request & submission notifications
+    conn = get_connection(db_file, readonly=False)
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO anomalies (
+                period, scope_type, employee_id, department_id, rule_code, anomaly_type,
+                severity, evidence, explanation, review_status, dedup_key
+            ) VALUES ('2026-10', 'employee', 'NV007', 'DEPT_SALES', 'R1', 'late_repeated',
+                      'medium', '{}', 'NV007 đi muộn kiểm thử thông báo', 'open', 'notif-test-r1-nv007')
+            """
+        )
+        anom_id = int(cur.lastrowid)
+        conn.commit()
+    finally:
+        conn.close()
+
+    r_req = client.post(
+        f"/api/anomalies/{anom_id}/request-explanation",
+        headers=hr_hdr,
+        json={"request_note": "Vui lòng giải trình lý do chấm công muộn."},
+    )
+    assert r_req.status_code == 200, r_req.text
+
+    emp_notifs = client.get("/api/notifications", headers=emp_hdr).json()["items"]
+    assert any(
+        n["event_type"] == "anomaly_explanation_requested"
+        and n["entity_id"] == str(anom_id)
+        and n["link_path"] == "/anomalies"
+        for n in emp_notifs
+    )
+
+    r_sub = client.post(
+        f"/api/anomalies/{anom_id}/explanation",
+        headers=emp_hdr,
+        json={"explanation": "Em đi gặp khách hàng đầu giờ sáng theo lịch phòng Kinh doanh."},
+    )
+    assert r_sub.status_code == 200, r_sub.text
+
+    # HR2 and Sales Manager (NV001) receive anomaly_explanation_submitted; Technical Admin does NOT
+    for expected_hdr in (hr2_hdr, mgr_sales_hdr):
         items = client.get("/api/notifications", headers=expected_hdr).json()["items"]
         assert any(
-            n["event_type"] == "attendance_updated"
-            and n["entity_id"] == str(att_id)
-            and n["link_path"] == "/attendance"
+            n["event_type"] == "anomaly_explanation_submitted"
+            and n["entity_id"] == str(anom_id)
+            and n["link_path"] == "/anomalies"
             for n in items
         )
 
-    # Technical Admin MUST NOT receive HR business attendance adjustment details
-    admin_att = [
+    admin_expl = [
         n for n in client.get("/api/notifications", headers=admin_hdr).json()["items"]
-        if n["event_type"] == "attendance_updated"
+        if n["event_type"] in ("anomaly_explanation_requested", "anomaly_explanation_submitted", "attendance_updated")
     ]
-    assert len(admin_att) == 0
+    assert len(admin_expl) == 0
 
 
 # =============================================================================
@@ -591,26 +629,32 @@ def test_notification_failure_logs_error_and_never_rolls_back_business_transacti
     assert r_get.status_code == 200
     assert r_get.json()["request"]["status"] == "pending"
 
-    # 2. Attendance adjustment MUST also succeed and remain committed even when notification fails
-    att_rows = client.get("/api/attendance?period=2026-10&search=NV007&page_size=5", headers=hr_hdr).json()["items"]
-    target_att = next(r for r in att_rows if r["status"] == "present")
-    att_id = target_att["id"]
-    work_date = target_att["work_date"]
+    # 2. Anomaly explanation request MUST also succeed and remain committed even when notification fails
+    conn = get_connection(db_file, readonly=False)
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO anomalies (
+                period, scope_type, employee_id, department_id, rule_code, anomaly_type,
+                severity, evidence, explanation, review_status, dedup_key
+            ) VALUES ('2026-10', 'employee', 'NV007', 'DEPT_SALES', 'R2', 'missing_punch',
+                      'medium', '{}', 'NV007 thiếu checkout kiểm thử fault isolation', 'open', 'notif-test-r2-nv007')
+            """
+        )
+        anom_id = int(cur.lastrowid)
+        conn.commit()
+    finally:
+        conn.close()
 
     caplog.clear()
     with caplog.at_level(logging.ERROR, logger="app.services.notification_service"):
-        r_adj = client.patch(
-            f"/api/attendance/{att_id}",
+        r_req = client.post(
+            f"/api/anomalies/{anom_id}/request-explanation",
             headers=hr_hdr,
-            json={
-                "check_in": f"{work_date} 08:28:00",
-                "check_out": f"{work_date} 17:32:00",
-                "status": "present",
-                "reason": "Kiểm thử lỗi thông báo không rollback chấm công",
-            },
+            json={"request_note": "Kiểm thử lỗi thông báo không rollback yêu cầu giải trình"},
         )
-    assert r_adj.status_code == 200, r_adj.text
-    assert r_adj.json()["record"]["source"] == "hr_adjusted"
+    assert r_req.status_code == 200, r_req.text
+    assert r_req.json()["workflow_status"] == "WAITING_EMPLOYEE"
     assert any("Failed to dispatch notifications" in rec.message for rec in caplog.records)
 
 

@@ -119,9 +119,9 @@ export const LoginPage: React.FC = () => {
       <MobileBrandHeader />
 
       {/* LEFT Panel on Desktop (45-46%): Centered Enterprise Login Form locked cleanly inside 1 viewport */}
-      <main className="flex-1 lg:w-[46%] xl:w-[45%] lg:h-full flex flex-col justify-center px-4 py-5 sm:px-8 lg:px-10 overflow-y-auto lg:overflow-hidden">
+      <main className="flex-1 lg:w-[46%] xl:w-[45%] lg:h-full flex flex-col justify-center px-4 py-6 sm:px-8 lg:px-10 overflow-y-auto lg:overflow-hidden">
         <div className="w-full max-w-[420px] mx-auto">
-          <div className="rounded-2xl border border-brand-border bg-white p-6 sm:p-7 shadow-sm shadow-slate-900/[0.04]">
+          <div className="rounded-card border border-brand-border bg-white p-6 sm:p-7 shadow-card">
             {/* Form Header */}
             <div className="mb-5">
               <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-brand-blue mb-1.5">
@@ -266,7 +266,7 @@ export const LoginPage: React.FC = () => {
               <button
                 type="submit"
                 disabled={submitting}
-                className="mt-1 w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-brand-blue text-white text-sm font-semibold shadow-sm shadow-blue-600/20 hover:bg-blue-700 active:bg-blue-800 focus:outline-none focus:ring-2 focus:ring-brand-blue/40 focus:ring-offset-1 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                className="mt-1 w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-control bg-brand-blue text-white text-sm font-semibold shadow-xs hover:bg-blue-700 active:bg-blue-800 focus:outline-none focus:ring-2 focus:ring-brand-blue/35 focus:ring-offset-1 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
               >
                 {submitting ? (
                   <>

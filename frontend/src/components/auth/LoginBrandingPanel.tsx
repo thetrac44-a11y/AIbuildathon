@@ -36,16 +36,16 @@ const CHART_BARS = [
 ];
 
 export const MobileBrandHeader: React.FC = () => (
-  <div className="lg:hidden w-full bg-gradient-to-r from-[#0B1F33] via-brand-navy to-[#173B63] px-5 py-3.5 text-white shrink-0">
+  <div className="lg:hidden w-full bg-brand-navy border-b border-white/10 px-5 py-3.5 text-white shrink-0">
     <div className="max-w-[420px] mx-auto flex items-center gap-3">
-      <div className="w-8 h-8 rounded-xl bg-brand-blue flex items-center justify-center shadow-sm shrink-0">
+      <div className="w-8 h-8 rounded-control bg-brand-blue flex items-center justify-center shadow-xs ring-1 ring-white/15 shrink-0">
         <ShieldCheck className="w-4 h-4 text-white" />
       </div>
       <div className="min-w-0">
         <p className="text-sm font-bold tracking-tight leading-tight truncate">
           HR Attendance Copilot
         </p>
-        <p className="text-[11px] text-blue-200/90 truncate">
+        <p className="text-[11px] text-blue-200/85 truncate">
           Smarter Attendance. Better Workforce.
         </p>
       </div>
@@ -57,12 +57,12 @@ export const LoginBrandingPanel: React.FC = () => {
   return (
     <section
       aria-label="Giới thiệu HR Attendance Copilot"
-      className="hidden lg:flex lg:w-[54%] xl:w-[55%] lg:h-full relative overflow-hidden bg-gradient-to-br from-[#0B1F33] via-brand-navy to-[#173D66] text-white flex-col justify-between px-8 py-7 xl:px-12 xl:py-9"
+      className="hidden lg:flex lg:w-[54%] xl:w-[55%] lg:h-full relative overflow-hidden bg-brand-navy text-white flex-col justify-between px-8 py-7 xl:px-12 xl:py-9"
     >
       {/* Subtle architectural grid overlay */}
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.07]"
+        className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.06]"
       >
         <defs>
           <pattern id="enterprise-grid" width="40" height="40" patternUnits="userSpaceOnUse">
@@ -72,20 +72,20 @@ export const LoginBrandingPanel: React.FC = () => {
         <rect width="100%" height="100%" fill="url(#enterprise-grid)" />
       </svg>
 
-      {/* Subtle ambient depth */}
+      {/* Restrained ambient depth (no loud neon) */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-24 -right-24 w-80 h-80 rounded-full bg-brand-blue/20 blur-3xl"
+        className="pointer-events-none absolute -top-28 -right-24 w-80 h-80 rounded-full bg-brand-blue/20 blur-3xl"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-28 -left-24 w-72 h-72 rounded-full bg-brand-teal/15 blur-3xl"
+        className="pointer-events-none absolute -bottom-28 -left-24 w-72 h-72 rounded-full bg-brand-cyan/15 blur-3xl"
       />
 
       {/* Top Brand Lockup */}
       <div className="relative z-10 flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-brand-blue flex items-center justify-center shadow-md shadow-blue-950/40 ring-1 ring-white/15">
+          <div className="w-9 h-9 rounded-control bg-brand-blue flex items-center justify-center shadow-sm ring-1 ring-white/15">
             <ShieldCheck className="w-5 h-5 text-white" />
           </div>
           <div>
@@ -97,8 +97,8 @@ export const LoginBrandingPanel: React.FC = () => {
             </span>
           </div>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-blue-100">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-brand-cyan/30 bg-brand-cyan/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-200">
+          <span className="w-1.5 h-1.5 rounded-full bg-brand-cyan" />
           SQL-Verified AI
         </span>
       </div>
@@ -106,7 +106,7 @@ export const LoginBrandingPanel: React.FC = () => {
       {/* Main Centered Content (fits cleanly in 1 single desktop viewport without scroll) */}
       <div className="relative z-10 my-auto space-y-5 xl:space-y-6 max-w-xl w-full mx-auto">
         <div className="space-y-2">
-          <p className="text-[11px] font-semibold uppercase tracking-widest text-blue-300">
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-brand-cyan">
             Smarter Attendance. Better Workforce.
           </p>
           <h1 className="text-2xl xl:text-[28px] font-bold tracking-tight leading-snug text-white">
@@ -117,10 +117,10 @@ export const LoginBrandingPanel: React.FC = () => {
           </p>
         </div>
 
-        {/* Compact Enterprise SaaS Illustration Card */}
+        {/* Compact Enterprise SaaS Preview Card */}
         <div
           aria-hidden="true"
-          className="rounded-2xl border border-white/12 bg-[#0F2942]/90 p-4 shadow-xl shadow-slate-950/35"
+          className="rounded-card border border-white/12 bg-white/[0.06] backdrop-blur-xs p-4 shadow-xl shadow-slate-950/25"
         >
           <div className="flex items-center justify-between pb-2.5 mb-3 border-b border-white/10">
             <div className="flex items-center gap-2">
@@ -139,26 +139,26 @@ export const LoginBrandingPanel: React.FC = () => {
             {/* Left mini KPI + bar chart */}
             <div className="col-span-7 flex flex-col justify-between gap-2.5">
               <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-xl bg-white/[0.05] border border-white/10 px-3 py-2">
+                <div className="rounded-control bg-white/[0.05] border border-white/10 px-3 py-2">
                   <div className="flex items-center gap-1 text-[10px] text-slate-300">
                     <Clock className="w-3 h-3 text-blue-300" />
                     Tỷ lệ đúng giờ
                   </div>
-                  <p className="mt-0.5 text-base font-bold text-white tracking-tight">95.4%</p>
+                  <p className="mt-0.5 text-base font-bold text-white tracking-tight tabular-nums">95.4%</p>
                 </div>
-                <div className="rounded-xl bg-white/[0.05] border border-white/10 px-3 py-2">
+                <div className="rounded-control bg-white/[0.05] border border-white/10 px-3 py-2">
                   <div className="flex items-center gap-1 text-[10px] text-slate-300">
                     <AlertTriangle className="w-3 h-3 text-amber-300" />
                     Rà soát tự động
                   </div>
-                  <p className="mt-0.5 text-base font-bold text-white tracking-tight">8 quy tắc</p>
+                  <p className="mt-0.5 text-base font-bold text-white tracking-tight tabular-nums">8 quy tắc</p>
                 </div>
               </div>
 
-              <div className="rounded-xl bg-white/[0.04] border border-white/10 px-3 py-2.5">
+              <div className="rounded-control bg-white/[0.04] border border-white/10 px-3 py-2.5">
                 <div className="flex items-center justify-between text-[10px] text-slate-300 mb-2">
                   <span>Chuyên cần theo phòng ban</span>
-                  <span className="text-blue-300 font-medium">SQL Live</span>
+                  <span className="text-cyan-300 font-medium">SQL Live</span>
                 </div>
                 <div className="flex items-end justify-between gap-2 h-12 px-1">
                   {CHART_BARS.map((bar) => (
@@ -178,19 +178,19 @@ export const LoginBrandingPanel: React.FC = () => {
 
             {/* Right AI Copilot & Report cards */}
             <div className="col-span-5 flex flex-col justify-between gap-2.5">
-              <div className="flex-1 rounded-xl bg-brand-blue/20 border border-blue-400/25 p-3 space-y-1">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-blue-100">
-                  <Sparkles className="w-3.5 h-3.5 text-blue-300" />
+              <div className="flex-1 rounded-control bg-brand-cyan/12 border border-brand-cyan/30 p-3 space-y-1">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-cyan-100">
+                  <Sparkles className="w-3.5 h-3.5 text-brand-cyan" />
                   AI Copilot Trace
                 </div>
                 <p className="text-[10px] text-slate-200/90 leading-relaxed">
-                  Truy vấn chỉ đọc trên <span className="font-mono text-blue-200">v_attendance_daily</span>, phân quyền tự động.
+                  Truy vấn chỉ đọc trên <span className="font-mono text-cyan-200">v_attendance_daily</span>, phân quyền tự động.
                 </p>
               </div>
 
-              <div className="rounded-xl bg-white/[0.05] border border-white/10 p-3 space-y-1.5">
+              <div className="rounded-control bg-white/[0.05] border border-white/10 p-3 space-y-1.5">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white">
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-teal-300" />
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-blue-300" />
                   Báo cáo kỳ tháng
                 </div>
                 <div className="flex items-center gap-1.5 text-[10px]">
@@ -211,9 +211,9 @@ export const LoginBrandingPanel: React.FC = () => {
           {KEY_BENEFITS.map(({ icon: Icon, title, description }) => (
             <div
               key={title}
-              className="rounded-xl bg-white/[0.05] border border-white/10 p-3 space-y-1.5"
+              className="rounded-control bg-white/[0.05] border border-white/10 p-3 space-y-1.5"
             >
-              <div className="w-7 h-7 rounded-lg bg-white/[0.08] border border-white/10 flex items-center justify-center text-blue-300">
+              <div className="w-7 h-7 rounded-lg bg-white/[0.08] border border-white/10 flex items-center justify-center text-cyan-300">
                 <Icon className="w-3.5 h-3.5" />
               </div>
               <h2 className="text-[11px] font-semibold text-white leading-tight">{title}</h2>
@@ -225,7 +225,7 @@ export const LoginBrandingPanel: React.FC = () => {
 
       {/* Footer Metadata */}
       <div className="relative z-10 flex items-center justify-between text-[11px] text-slate-400 pt-3 border-t border-white/10 shrink-0">
-        <span>Phân quyền RBAC 3 vai trò: Employee · Manager · HR</span>
+        <span>Phân quyền RBAC 5 vai trò: Employee · Manager · HR · Executive · Admin</span>
         <span>HR Attendance Copilot</span>
       </div>
     </section>

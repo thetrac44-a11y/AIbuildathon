@@ -6,6 +6,7 @@ import { AuthProvider, AuthUser } from '../context/AuthContext';
 import { AppRoutes } from '../App';
 import { DataTable } from '../components/ui/DataTable';
 import { UserRole } from '../types/navigation';
+import { getCurrentPeriodInVietnam } from '../utils/periods';
 
 function makeUser(role: UserRole): AuthUser {
   return {
@@ -67,9 +68,10 @@ describe('BUG-01 to BUG-10 Frontend Regression Suite', () => {
     );
 
     expect(await screen.findByText('Không tìm thấy cảnh báo bất thường.')).toBeInTheDocument();
-    // Default list fetch must include period=2026-10 (BUG-01)
+    // Default list fetch must include active selectedPeriod (BUG-01)
+    const expectedPeriod = getCurrentPeriodInVietnam();
     const calledUrls = fetchMock.mock.calls.map((c) => String(c[0]));
-    expect(calledUrls.some((u) => u.includes('/anomalies?') && u.includes('period=2026-10'))).toBe(true);
+    expect(calledUrls.some((u) => u.includes('/anomalies?') && u.includes(`period=${expectedPeriod}`))).toBe(true);
   });
 
   it('BUG-02 & BUG-10: LeavesPage filters by selectedPeriod and displays approval timeline in modal', async () => {
@@ -142,8 +144,9 @@ describe('BUG-01 to BUG-10 Frontend Regression Suite', () => {
     );
 
     expect(await screen.findByText('Đơn chờ duyệt (hiện hành)')).toBeInTheDocument();
+    const expectedPeriod = getCurrentPeriodInVietnam();
     const calledUrls = fetchMock.mock.calls.map((c) => String(c[0]));
-    expect(calledUrls.some((u) => u.includes('/leaves?') && u.includes('period=2026-10'))).toBe(true);
+    expect(calledUrls.some((u) => u.includes('/leaves?') && u.includes(`period=${expectedPeriod}`))).toBe(true);
 
     // Open detail modal and verify timeline from leave_approval_logs renders
     fireEvent.click(screen.getByRole('button', { name: 'Chi tiết' }));
