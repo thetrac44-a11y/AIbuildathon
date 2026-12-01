@@ -413,6 +413,8 @@ def _ensure_sqlite_rbac_schema(conn: Any) -> Dict[str, Any]:
     changes.extend(notif_changes.get("changes", []))
     face_changes = ensure_face_kiosk_schema(conn)
     changes.extend(face_changes.get("changes", []))
+    sb_changes = ensure_supabase_auth_schema(conn)
+    changes.extend(sb_changes.get("changes", []))
     return {"engine": "sqlite", "changes": changes}
 
 
@@ -858,6 +860,8 @@ def _ensure_postgres_rbac_schema(conn: Any) -> Dict[str, Any]:
     changes.extend(notif_pg.get("changes", []))
     face_pg = ensure_face_kiosk_schema(conn)
     changes.extend(face_pg.get("changes", []))
+    sb_pg = ensure_supabase_auth_schema(conn)
+    changes.extend(sb_pg.get("changes", []))
     changes.append(
         "ensured requires_executive_approval, query_audit_log extensions, system_settings (RLS), revoked_tokens (RLS), ai_conversations/ai_messages (RLS), notifications (indexes + owner-only RLS), face/kiosk device sessions & nullable kiosk_user_id, v_leave_requests on PostgreSQL"
     )
@@ -1528,6 +1532,287 @@ def migrate_notifications_sprint3(db_path: Optional[Path | str] = None) -> Dict[
     conn = get_connection(db_path=db_path, readonly=False)
     try:
         schema_res = ensure_notifications_schema(conn)
+        conn.commit()
+        return {"schema": schema_res}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def ensure_supabase_auth_schema(conn: Any) -> Dict[str, Any]:
+    """Idempotently align `public.users` and `public.account_invitations` for Supabase Auth + Hybrid Migration.
+
+    Guarantees:
+    - Non-destructive: NEVER drops, truncates, or overwrites existing `public.users`, `employees`, `user_roles`,
+      `attendance`, `leave_requests`, or bcrypt `password_hash` values.
+    - Makes `password_hash` nullable so newly invited Supabase Auth users never store fake/default local passwords.
+    - Enforces 1:1 UNIQUE `auth_user_id` with `REFERENCES auth.users(id) ON DELETE SET NULL`.
+    - Creates `public.account_invitations` metadata table with RLS enabled and zero anon/authenticated exposure.
+    """
+    changes: List[str] = []
+
+    if is_postgres_connection(conn):
+        conn.execute("ALTER TABLE public.users ALTER COLUMN password_hash DROP NOT NULL")
+        changes.append("made public.users.password_hash nullable")
+
+        for col_sql in [
+            "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS auth_user_id UUID NULL",
+            "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS auth_status VARCHAR(32) NOT NULL DEFAULT 'legacy'",
+            "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS invited_at TIMESTAMPTZ NULL",
+            "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS invite_expires_at TIMESTAMPTZ NULL",
+            "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ NULL",
+            "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS auth_last_error TEXT NULL",
+            "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS legacy_login_disabled_at TIMESTAMPTZ NULL",
+        ]:
+            conn.execute(col_sql)
+        changes.append("ensured Supabase Auth columns on public.users")
+
+        conn.execute(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint WHERE conname = 'users_auth_user_id_key'
+                ) THEN
+                    ALTER TABLE public.users ADD CONSTRAINT users_auth_user_id_key UNIQUE (auth_user_id);
+                END IF;
+
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint WHERE conname = 'users_auth_status_check'
+                ) THEN
+                    ALTER TABLE public.users ADD CONSTRAINT users_auth_status_check CHECK (
+                        auth_status IN ('legacy', 'invitation_pending', 'invite_failed', 'invite_expired', 'active', 'disabled')
+                    );
+                END IF;
+
+                IF EXISTS (
+                    SELECT 1 FROM information_schema.tables
+                    WHERE table_schema = 'auth' AND table_name = 'users'
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM pg_constraint WHERE conname = 'users_auth_user_id_fkey'
+                ) THEN
+                    ALTER TABLE public.users
+                        ADD CONSTRAINT users_auth_user_id_fkey
+                        FOREIGN KEY (auth_user_id) REFERENCES auth.users(id) ON DELETE SET NULL;
+                END IF;
+            END;
+            $$
+            """
+        )
+        changes.append("ensured UNIQUE, CHECK, and auth.users(id) ON DELETE SET NULL FK on public.users")
+
+        conn.execute(
+            """
+            UPDATE public.users
+            SET auth_status = 'disabled'
+            WHERE is_active = 0 AND auth_status = 'legacy'
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.account_invitations (
+                invitation_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES public.users(user_id)
+                    ON UPDATE CASCADE ON DELETE CASCADE,
+                auth_user_id UUID NULL REFERENCES auth.users(id) ON DELETE SET NULL,
+                email TEXT NOT NULL,
+                invitation_status VARCHAR(32) NOT NULL DEFAULT 'pending' CHECK (
+                    invitation_status IN ('pending', 'accepted', 'expired', 'failed', 'revoked')
+                ),
+                invited_by TEXT NULL REFERENCES public.users(user_id)
+                    ON UPDATE CASCADE ON DELETE SET NULL,
+                sent_at TIMESTAMPTZ NULL,
+                expires_at TIMESTAMPTZ NULL,
+                accepted_at TIMESTAMPTZ NULL,
+                revoked_at TIMESTAMPTZ NULL,
+                resend_count INTEGER NOT NULL DEFAULT 0 CHECK (resend_count >= 0),
+                last_error TEXT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_users_auth_status ON public.users(auth_status)"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_auth_user_id_not_null ON public.users(auth_user_id) WHERE auth_user_id IS NOT NULL"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_account_invitations_user ON public.account_invitations(user_id, created_at DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_account_invitations_status ON public.account_invitations(invitation_status, expires_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_account_invitations_email_lower ON public.account_invitations(LOWER(email))"
+        )
+
+        # Attach updated_at trigger & strict server-only RLS on account_invitations
+        conn.execute(
+            """
+            DO $$
+            BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'public' AND p.proname = 'set_updated_at'
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM pg_trigger WHERE tgname = 'trg_account_invitations_updated_at'
+                ) THEN
+                    CREATE TRIGGER trg_account_invitations_updated_at
+                        BEFORE UPDATE ON public.account_invitations
+                        FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+                END IF;
+            END;
+            $$
+            """
+        )
+        conn.execute("ALTER TABLE public.account_invitations ENABLE ROW LEVEL SECURITY")
+        conn.execute(
+            """
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                    REVOKE ALL ON TABLE public.account_invitations FROM anon;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                    REVOKE ALL ON TABLE public.account_invitations FROM authenticated;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+                    GRANT ALL ON TABLE public.account_invitations TO service_role;
+                    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
+                END IF;
+            END;
+            $$
+            """
+        )
+        changes.append("ensured public.account_invitations with indexes & RLS")
+        return {"engine": "postgresql", "changes": changes}
+
+    # SQLite non-destructive alignment
+    if _sqlite_table_exists(conn, "users"):
+        u_sql = _sqlite_table_sql(conn, "users")
+        u_cols = _sqlite_column_names(conn, "users")
+        needs_users_rebuild = (
+            "password_hash TEXT NOT NULL" in u_sql
+            or "_employees_legacy_3role" in u_sql
+        )
+        if needs_users_rebuild:
+            conn.commit()
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.execute("PRAGMA legacy_alter_table = ON;")
+            conn.execute("ALTER TABLE users RENAME TO _users_legacy_supabase_mig;")
+            conn.execute(
+                """
+                CREATE TABLE users (
+                    user_id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NULL,
+                    employee_id TEXT NOT NULL UNIQUE,
+                    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+                    last_login_at TEXT NULL,
+                    must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
+                    auth_user_id TEXT NULL UNIQUE,
+                    auth_status TEXT NOT NULL DEFAULT 'legacy' CHECK (
+                        auth_status IN ('legacy', 'invitation_pending', 'invite_failed', 'invite_expired', 'active', 'disabled')
+                    ),
+                    invited_at TEXT NULL,
+                    invite_expires_at TEXT NULL,
+                    activated_at TEXT NULL,
+                    auth_last_error TEXT NULL,
+                    legacy_login_disabled_at TEXT NULL,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+                    FOREIGN KEY (employee_id) REFERENCES employees(employee_id) ON UPDATE CASCADE ON DELETE RESTRICT
+                )
+                """
+            )
+            sel_auth_uid = "auth_user_id" if "auth_user_id" in u_cols else "NULL"
+            sel_auth_st = "auth_status" if "auth_status" in u_cols else "'legacy'"
+            sel_inv_at = "invited_at" if "invited_at" in u_cols else "NULL"
+            sel_inv_exp = "invite_expires_at" if "invite_expires_at" in u_cols else "NULL"
+            sel_act_at = "activated_at" if "activated_at" in u_cols else "NULL"
+            sel_last_err = "auth_last_error" if "auth_last_error" in u_cols else "NULL"
+            sel_leg_dis = "legacy_login_disabled_at" if "legacy_login_disabled_at" in u_cols else "NULL"
+            sel_must_chg = "must_change_password" if "must_change_password" in u_cols else "0"
+            sel_last_log = "last_login_at" if "last_login_at" in u_cols else "NULL"
+            sel_created = "created_at" if "created_at" in u_cols else "strftime('%Y-%m-%d %H:%M:%S', 'now')"
+            conn.execute(
+                f"""
+                INSERT INTO users (
+                    user_id, username, password_hash, employee_id, is_active, last_login_at,
+                    must_change_password, auth_user_id, auth_status, invited_at, invite_expires_at,
+                    activated_at, auth_last_error, legacy_login_disabled_at, created_at
+                )
+                SELECT
+                    user_id, username, password_hash, employee_id, is_active, {sel_last_log},
+                    {sel_must_chg}, {sel_auth_uid}, {sel_auth_st}, {sel_inv_at}, {sel_inv_exp},
+                    {sel_act_at}, {sel_last_err}, {sel_leg_dis}, {sel_created}
+                FROM _users_legacy_supabase_mig
+                """
+            )
+            conn.execute("DROP TABLE _users_legacy_supabase_mig;")
+            conn.commit()
+            conn.execute("PRAGMA legacy_alter_table = OFF;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+            changes.append("rebuilt sqlite users table with nullable password_hash & Supabase Auth columns (preserving all rows)")
+        else:
+            for col, stmt in [
+                ("auth_user_id", "ALTER TABLE users ADD COLUMN auth_user_id TEXT NULL"),
+                ("auth_status", "ALTER TABLE users ADD COLUMN auth_status TEXT NOT NULL DEFAULT 'legacy'"),
+                ("invited_at", "ALTER TABLE users ADD COLUMN invited_at TEXT NULL"),
+                ("invite_expires_at", "ALTER TABLE users ADD COLUMN invite_expires_at TEXT NULL"),
+                ("activated_at", "ALTER TABLE users ADD COLUMN activated_at TEXT NULL"),
+                ("auth_last_error", "ALTER TABLE users ADD COLUMN auth_last_error TEXT NULL"),
+                ("legacy_login_disabled_at", "ALTER TABLE users ADD COLUMN legacy_login_disabled_at TEXT NULL"),
+            ]:
+                if col not in u_cols:
+                    conn.execute(stmt)
+                    changes.append(f"added users.{col}")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_auth_user_id_not_null ON users(auth_user_id) WHERE auth_user_id IS NOT NULL"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_users_auth_status ON users(auth_status)")
+        conn.execute("UPDATE users SET auth_status = 'disabled' WHERE is_active = 0 AND auth_status = 'legacy'")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS account_invitations (
+            invitation_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            auth_user_id TEXT NULL,
+            email TEXT NOT NULL,
+            invitation_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+                invitation_status IN ('pending', 'accepted', 'expired', 'failed', 'revoked')
+            ),
+            invited_by TEXT NULL,
+            sent_at TEXT NULL,
+            expires_at TEXT NULL,
+            accepted_at TEXT NULL,
+            revoked_at TEXT NULL,
+            resend_count INTEGER NOT NULL DEFAULT 0 CHECK (resend_count >= 0),
+            last_error TEXT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE CASCADE,
+            FOREIGN KEY (invited_by) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_account_invitations_user ON account_invitations(user_id, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_account_invitations_status ON account_invitations(invitation_status, expires_at)")
+    changes.append("ensured sqlite users auth columns and account_invitations table")
+    return {"engine": "sqlite", "changes": changes}
+
+
+def migrate_supabase_auth_schema(db_path: Optional[Path | str] = None) -> Dict[str, Any]:
+    """Run non-destructive Supabase Auth linking & invitation metadata migration on SQLite or Supabase PG."""
+    conn = get_connection(db_path=db_path, readonly=False)
+    try:
+        schema_res = ensure_supabase_auth_schema(conn)
         conn.commit()
         return {"schema": schema_res}
     except Exception:

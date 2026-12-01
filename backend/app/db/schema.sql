@@ -118,14 +118,48 @@ CREATE TABLE IF NOT EXISTS query_audit_log (
 CREATE TABLE IF NOT EXISTS users (
     user_id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
+    password_hash TEXT NULL,
     employee_id TEXT NOT NULL UNIQUE,
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     last_login_at TEXT NULL,
     must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
+    auth_user_id TEXT UNIQUE NULL,
+    auth_status TEXT NOT NULL DEFAULT 'legacy' CHECK (
+        auth_status IN ('legacy', 'invitation_pending', 'invite_failed', 'invite_expired', 'active', 'disabled')
+    ),
+    invited_at TEXT NULL,
+    invite_expires_at TEXT NULL,
+    activated_at TEXT NULL,
+    auth_last_error TEXT NULL,
+    legacy_login_disabled_at TEXT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
     FOREIGN KEY (employee_id) REFERENCES employees(employee_id) ON UPDATE CASCADE ON DELETE RESTRICT
 );
+
+CREATE TABLE IF NOT EXISTS account_invitations (
+    invitation_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    auth_user_id TEXT NULL,
+    email TEXT NOT NULL,
+    invitation_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+        invitation_status IN ('pending', 'accepted', 'expired', 'failed', 'revoked')
+    ),
+    invited_by TEXT NULL,
+    sent_at TEXT NULL,
+    expires_at TEXT NULL,
+    accepted_at TEXT NULL,
+    revoked_at TEXT NULL,
+    resend_count INTEGER NOT NULL DEFAULT 0 CHECK (resend_count >= 0),
+    last_error TEXT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE CASCADE,
+    FOREIGN KEY (invited_by) REFERENCES users(user_id) ON UPDATE CASCADE ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_auth_status ON users(auth_status);
+CREATE INDEX IF NOT EXISTS idx_account_invitations_user ON account_invitations(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_account_invitations_status ON account_invitations(invitation_status, expires_at);
 
 CREATE TABLE IF NOT EXISTS leave_approval_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

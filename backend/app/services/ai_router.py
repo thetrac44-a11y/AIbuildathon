@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 # Policy / RAG cues: questions asking about company rules, thresholds, procedures, definitions, handbooks, or custom policies.
 RAG_POLICY_PATTERNS: List[str] = [
-    r"theo\s+(?:quy\s*định|quy\s*chế|nội\s*quy|chính\s*sách|cẩm\s*nang)",
+    r"theo\s+(?:quy\s*định|quy\s*chế|nội\s*quy|chính\s*sách|cẩm\s*nang|điều\s+\d+)",
     r"\bquy\s*định\b(?:\s+(?:công\s*ty|như\s+thế\s+nào|thế\s+nào|ra\s+sao|gì|về|cách|hiện\s+hành))?",
     r"\bquy\s*chế\b",
     r"\bnội\s*quy\b",
@@ -21,12 +21,27 @@ RAG_POLICY_PATTERNS: List[str] = [
     r"\bchạm\s+ngưỡng\b",
     r"\bngưỡng\s+(?:cảnh\s*báo|bao\s+nhiêu|quy\s*định|kích\s*hoạt)\b",
     r"\bđịnh\s*nghĩa\b",
-    r"\bcách\s+tính\b",
-    r"\bđược\s+tính\s+(?:như\s+thế\s+nào|thế\s+nào|ra\s+sao)\b",
+    r"\bcách\s+tính(?:\s+công)?\b",
+    r"\bđược\s+tính(?:\s+công|\s+lương)?\s+(?:như\s+thế\s+nào|thế\s+nào|ra\s+sao)\b",
     r"\bquá\s+bao\s+nhiêu\s+phút\s+thì\s+bị\s+tính\b",
     r"\bân\s*hạn\b",
-    r"\bgiờ\s+làm\s+việc\s+(?:tiêu\s+chuẩn|hành\s+chính|chuẩn)\b",
-    r"\bthời\s+gian\s+nghỉ\s+trưa\b",
+    r"\b(?:thời\s*)?giờ\s+làm\s+việc\b",
+    r"\bthời\s+gian\s+(?:làm\s+việc|nghỉ\s+trưa|nghỉ\s+giữa\s+ca)\b",
+    r"\bnghỉ\s+giữa\s+ca\b",
+    r"\b(?:ngày\s+)?nghỉ\s+h[ằà]ng\s+tuần\b",
+    r"\b(?:đi\s+làm|làm\s+việc|làm)\s+(?:vào\s+)?(?:ngày\s+)?(?:chủ\s+nhật|ngày\s+nghỉ|ngày\s+lễ)\b",
+    r"\bchủ\s+nhật\s+(?:có\s+được|được\s+tính|tính\s+công)\b",
+    r"\bchấm\s+công\s+(?:ra\s+sao|như\s+thế\s+nào|thế\s+nào)\b",
+    r"\b(?:quy\s*định|giới\s*hạn|đăng\s*ký|phê\s*duyệt|tối\s*đa).*làm\s+thêm\s+giờ\b",
+    r"\blàm\s+thêm\s+giờ\s+(?:như\s+thế\s+nào|thế\s+nào|ra\s+sao|tối\s+đa|bao\s+nhiêu|cần\s+gì|phải)\b",
+    r"\b(?:quy\s*tắc|bộ\s+quy\s*tắc)\s+(?:cảnh\s*báo|r[1-8])\b",
+    r"\b(?:quy\s*tắc|bộ\s+quy\s*tắc|giải\s*thích|ý\s*nghĩa|định\s*nghĩa)\b.{0,30}\br1\s*(?:[-–—]|đến|tới)\s*r8\b",
+    r"\br1\s*(?:[-–—]|đến|tới)\s*r8\s+(?:là\s+gì|gồm\s+những|có\s+ý\s+nghĩa)",
+    r"\b(?:giải\s*thích|ý\s*nghĩa|điều\s*kiện\s+phát\s+sinh|miễn\s*trừ)\s+(?:cảnh\s*báo|quy\s*tắc|r[1-8])\b",
+    r"\b(?:nghỉ\s+ốm|nghỉ\s+thai\s+sản|nghỉ\s+việc\s+riêng|nghỉ\s+không\s+lương|nghỉ\s+không\s+phép|chuyển\s+phép|nghỉ\s+lễ)\b",
+    r"\bnghỉ\s+phép\s+(?:năm\s+)?(?:được\s+bao\s+nhiêu|như\s+thế\s+nào|thế\s+nào|ra\s+sao|cần\s+báo\s+trước|xin\s+trước)\b",
+    r"\b(?:kỷ\s*luật\s+lao\s+động|hành\s+vi\s+bị\s+cấm|bảo\s+mật\s+dữ\s+liệu\s+khuôn\s+mặt|điều\s+chỉnh\s+bảng\s+công|chốt\s+công)\b",
+    r"\bhr-(?:pol|att|lea|alr|ot|bundle)-001\b",
     r"\bđiều\s+kiện\s+(?:hủy|duyệt|xin)\b",
     r"\blàm\s+sao\s+(?:để\s+)?(?:tôi\s+)?(?:đổi\s+mật\s+khẩu|hủy\s+đơn|tạo\s+đơn|xin\s+nghỉ)",
     r"\b(?:đổi|thay\s+đổi|cập\s+nhật)\s+mật\s+khẩu\b",
@@ -175,6 +190,8 @@ def _build_focused_rag_query(
             focused = f"{focused} quy tắc {rc}"
 
     # Contextual keyword enrichment for hybrid questions that mention topic in the first clause
+    if "chủ nhật" in q_lower and "ngày nghỉ hằng tuần" not in focused.lower():
+        focused = f"{focused} ngày nghỉ hằng tuần cách tính công làm thêm giờ"
     if ("tăng ca" in q_lower or "cuối tuần" in q_lower or "R7" in rule_codes) and "tăng ca" not in focused.lower():
         focused = f"{focused} làm thêm giờ tăng ca cuối tuần R7"
     if ("nghỉ trùng" in q_lower or "R5" in rule_codes) and "r5" not in focused.lower():
@@ -182,7 +199,7 @@ def _build_focused_rag_query(
     if ("vượt quỹ phép" in q_lower or "R8" in rule_codes) and "phép năm" not in focused.lower():
         focused = f"{focused} cách tính ngày phép năm vượt quỹ phép R8"
     if ("đi muộn" in q_lower or "R1" in rule_codes) and "đi muộn" not in focused.lower():
-        focused = f"{focused} đi muộn ân hạn 5 phút quy tắc R1"
+        focused = f"{focused} đi muộn ân hạn quy tắc R1"
 
     return focused.strip()
 
@@ -382,7 +399,10 @@ def _detect_sql_sub_queries(
             "bao nhiêu nhân sự", "bao nhiêu nhân viên", "ai là trưởng phòng",
             "trưởng phòng là ai", "danh sách nhân viên", "cơ cấu nhân sự", "chức danh",
         ]
-    ) and not any(k in q_lower for k in ["bao nhiêu nhân viên đi muộn", "bao nhiêu nhân viên nghỉ"])
+    ) and not any(
+        k in q_lower
+        for k in ["bao nhiêu nhân viên đi muộn", "bao nhiêu nhân viên nghỉ", "bao nhiêu nhân viên đi làm", "bao nhiêu nhân viên chấm công"]
+    )
     if wants_directory:
         _add_sq("employee_directory", {})
 

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { AuthUser, useAuth } from '../context/AuthContext';
 import { apiFetch, ApiError } from '../lib/api';
+import { getSupabaseClient, validateStrongPassword } from '../lib/supabase';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
@@ -80,7 +81,15 @@ export const ProfilePage: React.FC = () => {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwdError(null);
-    if (newPassword.length < 6) {
+    const isSupabaseAccount = profile?.auth_provider === 'supabase' || profile?.auth_status === 'active';
+
+    if (isSupabaseAccount) {
+      const check = validateStrongPassword(newPassword);
+      if (!check.valid) {
+        setPwdError(check.message || 'Mật khẩu mới chưa đạt tiêu chuẩn bảo mật.');
+        return;
+      }
+    } else if (newPassword.length < 6) {
       setPwdError('Mật khẩu mới phải có ít nhất 6 ký tự.');
       return;
     }
@@ -91,13 +100,24 @@ export const ProfilePage: React.FC = () => {
 
     setSavingPwd(true);
     try {
-      await apiFetch('/auth/change-password', {
-        method: 'POST',
-        body: JSON.stringify({
-          current_password: currentPassword,
-          new_password: newPassword,
-        }),
-      });
+      if (isSupabaseAccount) {
+        const sb = getSupabaseClient();
+        if (!sb) {
+          throw new Error('Supabase Auth chưa được cấu hình trên trình duyệt.');
+        }
+        const { error: sbErr } = await sb.auth.updateUser({ password: newPassword });
+        if (sbErr) {
+          throw new Error(sbErr.message || 'Không thể cập nhật mật khẩu trên Supabase Auth.');
+        }
+      } else {
+        await apiFetch('/auth/change-password', {
+          method: 'POST',
+          body: JSON.stringify({
+            current_password: currentPassword,
+            new_password: newPassword,
+          }),
+        });
+      }
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -105,7 +125,12 @@ export const ProfilePage: React.FC = () => {
       await loadProfile();
       showToast('Đổi mật khẩu thành công!', 'success');
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'Đổi mật khẩu thất bại.';
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Đổi mật khẩu thất bại.';
       setPwdError(msg);
       showToast(msg, 'error');
     } finally {
@@ -302,19 +327,21 @@ export const ProfilePage: React.FC = () => {
               </div>
             )}
 
-            <div>
-              <label htmlFor="cur-pwd" className="block text-xs font-medium text-slate-700 mb-1">
-                Mật khẩu hiện tại
-              </label>
-              <input
-                id="cur-pwd"
-                type="password"
-                required
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-brand-border focus:outline-none focus:border-brand-blue"
-              />
-            </div>
+            {profile.auth_provider !== 'supabase' && profile.auth_status !== 'active' && (
+              <div>
+                <label htmlFor="cur-pwd" className="block text-xs font-medium text-slate-700 mb-1">
+                  Mật khẩu hiện tại
+                </label>
+                <input
+                  id="cur-pwd"
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-brand-border focus:outline-none focus:border-brand-blue"
+                />
+              </div>
+            )}
 
             <div>
               <label htmlFor="new-pwd" className="block text-xs font-medium text-slate-700 mb-1">

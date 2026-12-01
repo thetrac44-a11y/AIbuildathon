@@ -43,6 +43,12 @@ class Settings(BaseModel):
     llm_timeout_seconds: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "12.0"))
     llm_max_retries: int = int(os.getenv("LLM_MAX_RETRIES", "2"))
 
+    # HR Policy RAG settings (Gemini Embedding API + Supabase pgvector 768-d; API key stays env-only)
+    gemini_embedding_model: str = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+    hr_policy_embedding_dim: int = 768
+    hr_policy_match_threshold: float = float(os.getenv("HR_POLICY_MATCH_THRESHOLD", "0.65"))
+    hr_policy_match_count: int = int(os.getenv("HR_POLICY_MATCH_COUNT", "5"))
+
     # Face Recognition & Separate Face Attendance Kiosk settings
     face_model_name: str = os.getenv("FACE_MODEL_NAME", "buffalo_l")
     face_model_version: str = os.getenv("FACE_MODEL_VERSION", "v1")
@@ -92,8 +98,42 @@ class Settings(BaseModel):
     kiosk_employee_cooldown_seconds: int = int(os.getenv("KIOSK_EMPLOYEE_COOLDOWN_SECONDS", "60"))
     kiosk_scan_interval_ms: int = int(os.getenv("KIOSK_SCAN_INTERVAL_MS", "1800"))
 
+    # Supabase Auth & Hybrid Migration settings (secret/service_role key stays strictly backend-only)
+    supabase_url: str = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    supabase_anon_key: str = (
+        os.getenv("SUPABASE_ANON_KEY") or os.getenv("SUPABASE_PUBLISHABLE_KEY") or ""
+    ).strip()
+    supabase_secret_key: str = (
+        os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY") or ""
+    ).strip()
+    supabase_jwt_secret: str = os.getenv("SUPABASE_JWT_SECRET", "").strip()
+    supabase_auth_enabled: bool = os.getenv("SUPABASE_AUTH_ENABLED", "true").lower() == "true"
+    auth_migration_mode: str = os.getenv("AUTH_MIGRATION_MODE", "hybrid").strip().lower()
+    app_base_url: str = os.getenv("APP_BASE_URL", "http://localhost:5173").strip().rstrip("/")
+    supabase_auth_redirect_url: str = os.getenv("SUPABASE_AUTH_REDIRECT_URL", "").strip()
+    supabase_invite_expiry_seconds: int = int(os.getenv("SUPABASE_INVITE_EXPIRY_SECONDS", "86400"))
+    supabase_smtp_configured: bool = os.getenv("SUPABASE_SMTP_CONFIGURED", "false").lower() == "true"
+
+    def get_auth_redirect_url(self) -> str:
+        if self.supabase_auth_redirect_url:
+            return self.supabase_auth_redirect_url
+        return f"{self.app_base_url.rstrip('/')}/auth/callback"
+
+    def get_reset_password_redirect_url(self) -> str:
+        return f"{self.app_base_url.rstrip('/')}/reset-password"
+
+    def is_supabase_admin_configured(self) -> bool:
+        return bool(self.supabase_auth_enabled and self.supabase_url and self.supabase_secret_key)
+
+    def is_supabase_jwt_configured(self) -> bool:
+        return bool(self.supabase_auth_enabled and (self.supabase_url or self.supabase_jwt_secret))
+
     def validate_runtime_security(self) -> None:
         """Refuse insecure startup in production with default/short JWT secret."""
+        if self.auth_migration_mode not in ("hybrid", "supabase_only"):
+            raise RuntimeError(
+                "CONFIG ERROR: AUTH_MIGRATION_MODE chỉ chấp nhận 'hybrid' hoặc 'supabase_only'."
+            )
         if self.app_env.lower() == "production":
             if (
                 len(self.jwt_secret_key) < 32

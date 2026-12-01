@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   Eye,
@@ -204,12 +204,20 @@ export const LoginPage: React.FC = () => {
 
               {/* Password Input with Show / Hide toggle */}
               <div>
-                <label
-                  htmlFor="login-password"
-                  className="block text-xs font-semibold text-slate-700 mb-1"
-                >
-                  Mật khẩu <span className="text-brand-red">*</span>
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="login-password"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Mật khẩu <span className="text-brand-red">*</span>
+                  </label>
+                  <Link
+                    to="/forgot-password"
+                    className="text-[11px] font-semibold text-brand-blue hover:text-blue-700 hover:underline"
+                  >
+                    Quên mật khẩu?
+                  </Link>
+                </div>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input

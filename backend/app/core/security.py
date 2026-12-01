@@ -59,6 +59,11 @@ class AuthenticatedUser(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
     must_change_password: bool = False
+    auth_user_id: Optional[str] = None
+    auth_status: str = "legacy"
+    auth_provider: str = "legacy"
+    invited_at: Optional[str] = None
+    activated_at: Optional[str] = None
     permissions: List[str] = Field(default_factory=list)
     token_jti: Optional[str] = None
     token_exp: Optional[int] = None
@@ -70,13 +75,28 @@ class AuthenticatedUser(BaseModel):
         return any(code in self.permissions for code in permission_codes)
 
 
+def _format_optional_ts(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    if hasattr(val, "isoformat"):
+        return val.isoformat()
+    return str(val)
+
+
+def _is_missing_column_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return "no such column" in msg or "does not exist" in msg or "undefinedcolumn" in msg
+
+
 def hash_password(plain_password: str) -> str:
     if len(plain_password) < 6:
         raise ValueError("Mật khẩu phải có ít nhất 6 ký tự.")
     return bcrypt.hashpw(plain_password.encode("utf-8"), bcrypt.gensalt(rounds=10)).decode("utf-8")
 
 
-def verify_password(plain_password: str, password_hash: str) -> bool:
+def verify_password(plain_password: str, password_hash: Optional[str]) -> bool:
+    if not password_hash:
+        return False
     try:
         return bcrypt.checkpw(plain_password.encode("utf-8"), password_hash.encode("utf-8"))
     except Exception:
@@ -256,49 +276,105 @@ def sync_user_role_mapping(
         )
 
 
-def load_authenticated_user(
+def _fetch_user_with_auth_row(
     conn: sqlite3.Connection,
-    user_id: str,
+    *,
+    user_id: Optional[str] = None,
+    auth_user_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    if not user_id and not auth_user_id:
+        return None
+    where_clause = "u.auth_user_id = ?" if auth_user_id else "u.user_id = ?"
+    param = auth_user_id if auth_user_id else user_id
+    try:
+        row = conn.execute(
+            f"""
+            SELECT
+                u.user_id,
+                u.username,
+                u.is_active,
+                u.must_change_password,
+                u.auth_user_id,
+                u.auth_status,
+                u.invited_at,
+                u.activated_at,
+                u.legacy_login_disabled_at,
+                e.employee_id,
+                e.full_name,
+                e.role,
+                e.department_id,
+                d.name AS department_name,
+                e.position,
+                e.manager_id,
+                m.full_name AS manager_name,
+                e.start_date,
+                e.annual_leave_balance,
+                e.employment_status,
+                e.email,
+                e.phone
+            FROM users u
+            JOIN employees e ON e.employee_id = u.employee_id
+            JOIN departments d ON d.department_id = e.department_id
+            LEFT JOIN employees m ON m.employee_id = e.manager_id
+            WHERE {where_clause}
+            """,
+            (param,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+    except Exception as exc:
+        if auth_user_id or not _is_missing_column_error(exc):
+            raise
+        if is_postgres_connection(conn):
+            conn.rollback()
+        row = conn.execute(
+            """
+            SELECT
+                u.user_id,
+                u.username,
+                u.is_active,
+                u.must_change_password,
+                e.employee_id,
+                e.full_name,
+                e.role,
+                e.department_id,
+                d.name AS department_name,
+                e.position,
+                e.manager_id,
+                m.full_name AS manager_name,
+                e.start_date,
+                e.annual_leave_balance,
+                e.employment_status,
+                e.email,
+                e.phone
+            FROM users u
+            JOIN employees e ON e.employee_id = u.employee_id
+            JOIN departments d ON d.department_id = e.department_id
+            LEFT JOIN employees m ON m.employee_id = e.manager_id
+            WHERE u.user_id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        data = dict(row)
+        data.setdefault("auth_user_id", None)
+        data.setdefault("auth_status", "legacy")
+        data.setdefault("invited_at", None)
+        data.setdefault("activated_at", None)
+        data.setdefault("legacy_login_disabled_at", None)
+        return data
+
+
+def _build_authenticated_user_from_row(
+    conn: sqlite3.Connection,
+    row: Dict[str, Any],
+    *,
+    auth_provider: str = "legacy",
     token_jti: Optional[str] = None,
     token_exp: Optional[int] = None,
-) -> Optional[AuthenticatedUser]:
-    row = conn.execute(
-        """
-        SELECT
-            u.user_id,
-            u.username,
-            u.is_active,
-            u.must_change_password,
-            e.employee_id,
-            e.full_name,
-            e.role,
-            e.department_id,
-            d.name AS department_name,
-            e.position,
-            e.manager_id,
-            m.full_name AS manager_name,
-            e.start_date,
-            e.annual_leave_balance,
-            e.employment_status,
-            e.email,
-            e.phone
-        FROM users u
-        JOIN employees e ON e.employee_id = u.employee_id
-        JOIN departments d ON d.department_id = e.department_id
-        LEFT JOIN employees m ON m.employee_id = e.manager_id
-        WHERE u.user_id = ?
-        """,
-        (user_id,),
-    ).fetchone()
-
-    if not row:
-        return None
-    if row["is_active"] != 1 or row["employment_status"] != "active":
-        return None
-
+) -> AuthenticatedUser:
     role_enum = RoleEnum(row["role"])
     perms = load_user_permissions(conn, row["user_id"], role_enum.value)
-
     return AuthenticatedUser(
         user_id=row["user_id"],
         username=row["username"],
@@ -310,21 +386,65 @@ def load_authenticated_user(
         position=row["position"],
         manager_id=row["manager_id"],
         manager_name=row["manager_name"],
-        start_date=row["start_date"],
+        start_date=str(row["start_date"]),
         annual_leave_balance=float(row["annual_leave_balance"]),
         employment_status=row["employment_status"],
         email=row["email"],
         phone=row["phone"],
         must_change_password=bool(row["must_change_password"]),
+        auth_user_id=str(row["auth_user_id"]) if row.get("auth_user_id") else None,
+        auth_status=str(row.get("auth_status") or "legacy"),
+        auth_provider=auth_provider,
+        invited_at=_format_optional_ts(row.get("invited_at")),
+        activated_at=_format_optional_ts(row.get("activated_at")),
         permissions=perms,
         token_jti=token_jti,
         token_exp=token_exp,
     )
 
 
-def get_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-    conn: sqlite3.Connection = Depends(get_db_dependency),
+def load_authenticated_user(
+    conn: sqlite3.Connection,
+    user_id: Optional[str] = None,
+    token_jti: Optional[str] = None,
+    token_exp: Optional[int] = None,
+    *,
+    auth_user_id: Optional[str] = None,
+    auth_provider: str = "legacy",
+    allow_pending_activation: bool = False,
+) -> Optional[AuthenticatedUser]:
+    row = _fetch_user_with_auth_row(conn, user_id=user_id, auth_user_id=auth_user_id)
+    if not row:
+        return None
+
+    auth_status = str(row.get("auth_status") or "legacy")
+    if int(row["is_active"]) != 1 or row["employment_status"] != "active" or auth_status == "disabled":
+        return None
+
+    if auth_provider == "legacy":
+        if settings.auth_migration_mode == "supabase_only":
+            return None
+        if auth_status == "active" or row.get("legacy_login_disabled_at") is not None:
+            return None
+    elif auth_provider == "supabase":
+        if not allow_pending_activation and auth_status != "active":
+            return None
+
+    return _build_authenticated_user_from_row(
+        conn,
+        row,
+        auth_provider=auth_provider,
+        token_jti=token_jti,
+        token_exp=token_exp,
+    )
+
+
+def _authenticate_bearer_token(
+    credentials: Optional[HTTPAuthorizationCredentials],
+    conn: sqlite3.Connection,
+    *,
+    allow_pending_activation: bool = False,
+    require_supabase_provider: bool = False,
 ) -> AuthenticatedUser:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
@@ -334,6 +454,80 @@ def get_current_user(
         )
 
     token = credentials.credentials
+    from app.services.supabase_auth_service import (
+        SupabaseJwtVerificationError,
+        get_supabase_auth_service,
+    )
+
+    sb_service = get_supabase_auth_service()
+    is_supabase_token = sb_service.is_likely_supabase_token(token)
+
+    if is_supabase_token:
+        if not settings.supabase_auth_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Xác thực Supabase Auth hiện đang tắt trên hệ thống.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        try:
+            verified = sb_service.verify_supabase_jwt(token)
+        except SupabaseJwtVerificationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=str(exc),
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
+
+        if is_token_revoked(conn, verified.token_jti):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Phiên đăng nhập đã được đăng xuất.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+        # Look up strictly by auth_user_id (NEVER auto-link by email from JWT!)
+        row = _fetch_user_with_auth_row(conn, auth_user_id=verified.auth_user_id)
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tài khoản Supabase Auth chưa được liên kết với hồ sơ nhân viên trong hệ thống.",
+            )
+
+        auth_status = str(row.get("auth_status") or "legacy")
+        if int(row["is_active"]) != 1 or row["employment_status"] != "active" or auth_status == "disabled":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tài khoản đã bị khóa hoặc nhân viên đã ngừng hoạt động.",
+            )
+
+        if not allow_pending_activation and auth_status != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tài khoản chưa hoàn tất kích hoạt mật khẩu lần đầu. Vui lòng hoàn tất thiết lập mật khẩu.",
+            )
+
+        return _build_authenticated_user_from_row(
+            conn,
+            row,
+            auth_provider="supabase",
+            token_jti=verified.token_jti,
+            token_exp=verified.exp,
+        )
+
+    if require_supabase_provider:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Thao tác này yêu cầu phiên xác thực Supabase Auth hợp lệ.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if settings.auth_migration_mode == "supabase_only":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Hệ thống đã chuyển sang xác thực Supabase Auth. Vui lòng đăng nhập lại.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     try:
         payload = jwt.decode(
             token,
@@ -368,19 +562,54 @@ def get_current_user(
             detail="Thông tin xác thực không hợp lệ.",
         )
 
-    # Always reload role, permissions, employee_id, department_id from DB so changes apply immediately
-    user = load_authenticated_user(
-        conn,
-        user_id=user_id,
-        token_jti=jti,
-        token_exp=payload.get("exp"),
-    )
-    if user is None:
+    row = _fetch_user_with_auth_row(conn, user_id=user_id)
+    if row is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Tài khoản không tồn tại hoặc đã bị khóa.",
         )
-    return user
+
+    auth_status = str(row.get("auth_status") or "legacy")
+    if auth_status == "active" or row.get("legacy_login_disabled_at") is not None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Tài khoản đã chuyển sang Supabase Auth. Phiên đăng nhập cũ đã hết hiệu lực, vui lòng đăng nhập lại.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if int(row["is_active"]) != 1 or row["employment_status"] != "active" or auth_status == "disabled":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Tài khoản không tồn tại hoặc đã bị khóa.",
+        )
+
+    return _build_authenticated_user_from_row(
+        conn,
+        row,
+        auth_provider="legacy",
+        token_jti=jti,
+        token_exp=payload.get("exp"),
+    )
+
+
+def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+) -> AuthenticatedUser:
+    return _authenticate_bearer_token(credentials, conn, allow_pending_activation=False)
+
+
+def get_supabase_invitation_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+) -> AuthenticatedUser:
+    """Dependency strictly for /api/auth/invitation-session and /api/auth/complete-invitation."""
+    return _authenticate_bearer_token(
+        credentials,
+        conn,
+        allow_pending_activation=True,
+        require_supabase_provider=True,
+    )
 
 
 def require_roles(*allowed_roles: RoleEnum) -> Callable[[AuthenticatedUser], AuthenticatedUser]:

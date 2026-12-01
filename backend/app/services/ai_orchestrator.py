@@ -16,6 +16,7 @@ from app.services.ai_context_manager import (
 from app.services.ai_entities import (
     extract_departments,
     extract_employee_codes,
+    extract_explicit_or_relative_date,
     extract_periods_info,
     get_available_periods,
     get_latest_attendance_period,
@@ -25,6 +26,7 @@ from app.services.ai_entities import (
 from app.services.ai_fact_verifier import verify_response_facts
 from app.services.ai_llm_client import BaseLLMProvider, synthesize_with_gemini
 from app.services.ai_rag_service import query_rag_knowledge
+from app.services.rag_embeddings import EmbeddingProvider
 from app.services.ai_router import RoutingPlan, SubQuery, _extract_leave_status, _extract_severity, route_query
 from app.services.ai_tools import (
     compare_department_metrics,
@@ -87,6 +89,14 @@ OUT_OF_SCOPE_PATTERNS = [
     r"tuyển\s*dụng",
     r"lọc\s*cv",
 ]
+
+# Legitimate HR leave/attendance policy phrases that mention "có lương/không lương/BHXH"
+# without asking for payroll figures, salary tables, or personal income data.
+LEAVE_POLICY_OUT_OF_SCOPE_EXEMPT = re.compile(
+    r"\b(?:nghỉ\s+không\s+lương|nghỉ\s+việc\s+riêng\s+có\s+lương|hưởng\s+nguyên\s+lương|"
+    r"nghỉ\s+ốm(?:\s+hưởng\s+bảo\s+hiểm\s+xã\s+hội)?|nghỉ\s+thai\s+sản|thanh\s+toán\s+phép\s+chưa\s+nghỉ)\b",
+    flags=re.IGNORECASE,
+)
 
 WRITE_ACTION_PATTERNS = [
     r"(?:hãy\s+|nhờ\s+|vui\s+lòng\s+)?(?:tạo|đăng\s*ký|gửi)\s+(?:giúp\s+(?:tôi\s+)?)?(?:một\s+)?đơn\s+(?:xin\s+)?(?:nghỉ\s*phép|phép|tăng\s*ca)",
@@ -274,6 +284,49 @@ def _scope_human_label(user: AuthenticatedUser, effective_scope: str, force_self
     return "Không được cấp quyền"
 
 
+def _normalize_hr_inline_citations(text: str, rag_citations: List[Dict[str, Any]]) -> str:
+    """Replace or strip raw [DOC-N] tags in HR Policy answers with minimalist inline [HR-XXX-001, Điều X] citations."""
+    if not text or not rag_citations:
+        return text
+    doc_map: Dict[str, tuple[str, str]] = {}
+    for idx, c in enumerate(rag_citations, start=1):
+        code = str(c.get("document_code") or "").strip()
+        if not code:
+            continue
+        cid = str(c.get("citation_id") or f"DOC-{idx}").strip()
+        article = str(c.get("article") or "").strip()
+        rule_code = str(c.get("rule_code") or "").strip()
+        if article:
+            label = f"[{code}, {article}]"
+        elif rule_code:
+            label = f"[{code}, {rule_code}]"
+        else:
+            label = f"[{code}]"
+        doc_map[cid.upper()] = (code, label)
+
+    if not doc_map:
+        return text
+
+    def _replace_match(m: re.Match[str]) -> str:
+        key = m.group(1).upper()
+        entry = doc_map.get(key)
+        if not entry:
+            return ""
+        code, label = entry
+        # If the exact document code already appears in the preceding 80 chars of the same line, omit duplicate tag
+        start = m.start()
+        line_start = text.rfind("\n", 0, start) + 1
+        preceding = text[max(line_start, start - 90) : start]
+        if code.lower() in preceding.lower():
+            return ""
+        return label
+
+    cleaned = re.sub(r"\[(DOC-\d+)\]", _replace_match, text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[ \t]+([.,;:])", r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
+
+
 def _log_audit(
     conn: Any,
     user: AuthenticatedUser,
@@ -431,9 +484,19 @@ def _execute_sql_subquery(
                 f"giờ vào {in_str}, giờ ra {out_str}, tổng {r['work_hours']} giờ công{late_suffix}."
             )
             return _pack("success", ans, res, derived_facts={"late_minutes": late_mins}, used_period=target_date[:7])
+        present_count = sum(1 for r in rows if r.get("status") == "present" or r.get("check_in"))
         checked_in = sum(1 for r in rows if r["check_in"])
-        ans = f"Ngày {target_date} ghi nhận {len(rows)} bản ghi chấm công trong phạm vi của bạn ({checked_in} lượt có giờ vào)."
-        return _pack("success", ans, res, derived_facts={"checked_in": checked_in}, used_period=target_date[:7])
+        ans = (
+            f"Ngày {target_date} ghi nhận **{present_count} nhân viên đi làm** "
+            f"(trên tổng {len(rows)} bản ghi chấm công trong phạm vi của bạn, {checked_in} lượt có giờ vào)."
+        )
+        return _pack(
+            "success",
+            ans,
+            res,
+            derived_facts={"work_date": target_date, "present_count": present_count, "checked_in": checked_in},
+            used_period=target_date[:7],
+        )
 
     # --- 2. Employee directory ---
     if intent == "employee_directory":
@@ -980,6 +1043,9 @@ class HybridOrchestrator:
         conversation_id: Optional[str] = None,
         active_period: Optional[str] = None,
         llm_provider_override: Optional[BaseLLMProvider] = None,
+        hr_policy_embedding_provider: Optional[EmbeddingProvider] = None,
+        hr_policy_match_threshold: Optional[float] = None,
+        reference_date: Optional[datetime.date] = None,
     ) -> Dict[str, Any]:
         q_clean = (question or "").strip()
         q_lower = q_clean.lower()
@@ -1021,18 +1087,19 @@ class HybridOrchestrator:
                 save_conversation_turn(conn, conv_id, user.user_id, q_clean, resp, prev_context)
                 return resp
 
-        for pattern in OUT_OF_SCOPE_PATTERNS:
-            if re.search(pattern, q_lower):
-                answer = (
-                    "Hệ thống HR Attendance Copilot chỉ quản lý dữ liệu chấm công, đơn nghỉ phép, cảnh báo bất thường "
-                    "và tài liệu quy định nội bộ; hệ thống không lưu trữ dữ liệu tiền lương, thuế hay tuyển dụng."
-                )
-                resp = self._blocked_response(
-                    conn=conn, user=user, q_clean=q_clean, tool_name="scope_policy_guard",
-                    answer=answer, effective_scope=effective_scope, conversation_id=conv_id,
-                )
-                save_conversation_turn(conn, conv_id, user.user_id, q_clean, resp, prev_context)
-                return resp
+        if not LEAVE_POLICY_OUT_OF_SCOPE_EXEMPT.search(q_lower):
+            for pattern in OUT_OF_SCOPE_PATTERNS:
+                if re.search(pattern, q_lower):
+                    answer = (
+                        "Hệ thống HR Attendance Copilot chỉ quản lý dữ liệu chấm công, đơn nghỉ phép, cảnh báo bất thường "
+                        "và tài liệu quy định nội bộ; hệ thống không lưu trữ dữ liệu tiền lương, thuế hay tuyển dụng."
+                    )
+                    resp = self._blocked_response(
+                        conn=conn, user=user, q_clean=q_clean, tool_name="scope_policy_guard",
+                        answer=answer, effective_scope=effective_scope, conversation_id=conv_id,
+                    )
+                    save_conversation_turn(conn, conv_id, user.user_id, q_clean, resp, prev_context)
+                    return resp
 
         is_policy_inquiry = bool(POLICY_INQUIRY_EXEMPT_PATTERN.search(q_lower)) and not bool(
             EXPLICIT_IMPERATIVE_WRITE_PATTERN.search(q_lower)
@@ -1074,7 +1141,7 @@ class HybridOrchestrator:
         force_self = effective_scope == "self" or is_explicit_self_query(
             q_lower, emp_codes, mentioned_depts, resolved_named_emp
         )
-        explicit_date_m = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", q_clean)
+        explicit_date_val = extract_explicit_or_relative_date(q_clean, reference_date=reference_date)
 
         entities: Dict[str, Any] = {
             "emp_codes": emp_codes,
@@ -1085,7 +1152,7 @@ class HybridOrchestrator:
             "rule_codes": _extract_rule_codes(q_clean),
             "severity": _extract_severity(q_lower),
             "leave_status": _extract_leave_status(q_lower),
-            "explicit_date": explicit_date_m.group(1) if explicit_date_m else None,
+            "explicit_date": explicit_date_val,
             "latest_period": get_latest_attendance_period(conn),
         }
 
@@ -1270,7 +1337,15 @@ class HybridOrchestrator:
                             observed_rules.append(str(rc))
                 if observed_rules:
                     rag_q_text = f"{rag_q_text} quy trình xử lý {' '.join(observed_rules[:4])}"
-            rag_result = query_rag_knowledge(conn, user, rag_q_text, mode="hybrid", top_k=4)
+            rag_result = query_rag_knowledge(
+                conn,
+                user,
+                rag_q_text,
+                mode="hybrid",
+                top_k=5,
+                hr_policy_embedding_provider=hr_policy_embedding_provider,
+                hr_policy_match_threshold=hr_policy_match_threshold,
+            )
 
         # =====================================================================
         # 5. COMPOSE DETERMINISTIC GROUNDED RESPONSE (CLEARLY SEPARATING SQL vs RAG)
@@ -1279,6 +1354,18 @@ class HybridOrchestrator:
         rag_chunks = (rag_result.get("chunks") or []) if rag_result and rag_result.get("sufficient_evidence") else []
         rag_citations = (rag_result.get("citations") or []) if rag_result and rag_result.get("sufficient_evidence") else []
         untrusted_rag_context = (rag_result.get("untrusted_context_block") or "") if rag_result else ""
+        rag_retrieval_mode = str((rag_result or {}).get("retrieval_mode") or (rag_result or {}).get("mode") or "")
+        rag_tool_label = (
+            "match_hr_attendance_copilot_documents"
+            if rag_retrieval_mode in ("pgvector_match_hr_documents", "sqlite_match_hr_documents_test")
+            else "rag_hybrid_search"
+        )
+        has_draft_rag_sources = bool((rag_result or {}).get("has_draft_sources")) or any(
+            bool(c.get("is_draft")) for c in rag_citations
+        )
+        has_proposed_rag_values = bool((rag_result or {}).get("has_proposed_values")) or any(
+            bool(c.get("has_proposed_values")) for c in rag_citations
+        )
 
         final_table: Optional[Dict[str, Any]] = None
         final_chart: Optional[Dict[str, Any]] = None
@@ -1300,8 +1387,8 @@ class HybridOrchestrator:
             elif not rag_result["sufficient_evidence"]:
                 final_status = "insufficient_data"
                 deterministic_answer = (
-                    "Không tìm thấy đủ căn cứ trong kho tài liệu nội bộ hiện hành để trả lời chính xác câu hỏi này "
-                    "(hệ thống không tự suy diễn ngoài tài liệu đã được xác thực)."
+                    "Chưa tìm thấy quy định tương ứng — Không tìm thấy đủ căn cứ trong kho tài liệu nội bộ hiện hành "
+                    "để trả lời chính xác câu hỏi này (hệ thống không tự suy diễn ngoài tài liệu đã được xác thực)."
                 )
             else:
                 final_status = "success"
@@ -1309,7 +1396,7 @@ class HybridOrchestrator:
 
             rag_ms = float((rag_result.get("metrics") or {}).get("total_ms") or 0.0)
             trace = {
-                "tool_name": "rag_hybrid_search",
+                "tool_name": rag_tool_label,
                 "sql_text": None,
                 "row_count": len(rag_chunks),
                 "execution_ms": round(rag_ms, 2),
@@ -1334,7 +1421,7 @@ class HybridOrchestrator:
                 )
             else:
                 rag_section = (
-                    "Chưa tìm thấy điều khoản quy định đủ căn cứ trong kho tài liệu nội bộ hiện hành cho phần chính sách này."
+                    "Chưa tìm thấy quy định tương ứng trong bộ tài liệu nhân sự hiện có cho phần chính sách này."
                 )
 
             # Neutral cross-reference note for TC-26 (late days vs R1 threshold) without fabricating numbers
@@ -1365,7 +1452,7 @@ class HybridOrchestrator:
             final_status = "success" if (sql_status == "success" or rag_ok) else "insufficient_data"
             has_insufficient_sql_only = (sql_status == "insufficient_data" and not rag_ok)
             trace = {
-                "tool_name": f"{sql_trace['tool_name']}+rag_hybrid_search",
+                "tool_name": f"{sql_trace['tool_name']}+{rag_tool_label}",
                 "sql_text": sql_trace["sql_text"],
                 "row_count": sql_trace["row_count"],
                 "execution_ms": round(float(sql_trace["execution_ms"]) + rag_ms, 2),
@@ -1378,6 +1465,7 @@ class HybridOrchestrator:
         extra_verified_texts = [
             str((entities.get("period_info") or {}).get("primary") or ""),
             str(entities.get("latest_period") or ""),
+            str(entities.get("explicit_date") or ""),
         ]
         # Verify deterministic baseline first
         det_check = verify_response_facts(
@@ -1422,6 +1510,7 @@ class HybridOrchestrator:
                 untrusted_rag_context=untrusted_rag_context,
                 deterministic_draft=deterministic_answer,
                 provider_override=llm_provider_override,
+                rag_query_mode=str((rag_result or {}).get("query_mode") or "specific"),
             )
             llm_meta = llm_res.to_meta()
 
@@ -1435,7 +1524,18 @@ class HybridOrchestrator:
                 )
                 has_accusatory = any(re.search(p, llm_res.text.lower()) for p in ACCUSATORY_PATTERNS)
                 if llm_check["verified"] and not has_accusatory:
-                    final_answer = llm_res.text
+                    synthesized = _normalize_hr_inline_citations(llm_res.text.strip(), rag_citations)
+                    if has_draft_rag_sources and "dự thảo" not in synthesized.lower():
+                        proposed_clause = (
+                            " Các mốc/thông số có dấu `[*]` là giá trị đề xuất cần Công ty xác nhận."
+                            if has_proposed_rag_values
+                            else ""
+                        )
+                        synthesized += (
+                            "\n\n> **Lưu ý DỰ THẢO:** Nội dung trích từ tài liệu dự thảo (chưa phải quy định chính thức)."
+                            f"{proposed_clause}"
+                        )
+                    final_answer = synthesized
                     verification_info = {
                         "verified": True,
                         "mode": "gemini_verified",
@@ -1499,6 +1599,7 @@ class HybridOrchestrator:
         )
 
         actions = _suggested_actions_for(q_lower, plan.route_type, [sq.intent for sq in sql_sub_queries])
+        rag_followups = (rag_result or {}).get("suggested_followups") or []
         resp = self._build_response(
             status=final_status,
             answer=final_answer,
@@ -1512,6 +1613,7 @@ class HybridOrchestrator:
             verification=verification_info,
             llm_meta=llm_meta,
             role=user.role,
+            suggested_followups=rag_followups if rag_followups else None,
             suggested_actions=actions,
         )
         save_conversation_turn(conn, conv_id, user.user_id, q_clean, resp, new_context)
@@ -1602,6 +1704,9 @@ def answer_question_hybrid(
     conversation_id: Optional[str] = None,
     active_period: Optional[str] = None,
     llm_provider_override: Optional[BaseLLMProvider] = None,
+    hr_policy_embedding_provider: Optional[EmbeddingProvider] = None,
+    hr_policy_match_threshold: Optional[float] = None,
+    reference_date: Optional[datetime.date] = None,
 ) -> Dict[str, Any]:
     return _ORCHESTRATOR.handle_question(
         conn=conn,
@@ -1610,4 +1715,7 @@ def answer_question_hybrid(
         conversation_id=conversation_id,
         active_period=active_period,
         llm_provider_override=llm_provider_override,
+        hr_policy_embedding_provider=hr_policy_embedding_provider,
+        hr_policy_match_threshold=hr_policy_match_threshold,
+        reference_date=reference_date,
     )

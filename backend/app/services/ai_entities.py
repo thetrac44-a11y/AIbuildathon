@@ -4,8 +4,72 @@ import datetime
 import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
+from app.core.config import settings
 from app.core.security import AuthenticatedUser, build_ai_scope_filter, resolve_ai_effective_scope
+
+
+def _company_today() -> datetime.date:
+    try:
+        return datetime.datetime.now(ZoneInfo(settings.company_timezone)).date()
+    except Exception:
+        return datetime.date.today()
+
+
+def extract_explicit_or_relative_date(
+    question: str,
+    reference_date: Optional[datetime.date] = None,
+) -> Optional[str]:
+    """Extract an explicit calendar date (YYYY-MM-DD / DD/MM/YYYY) or safe Vietnamese relative date.
+
+    Supports relative weekend/past-day phrases such as "hôm Chủ Nhật vừa rồi", "Chủ Nhật trước",
+    "Thứ Bảy vừa rồi", and "hôm qua" so Hybrid RAG + SQL queries resolve exact calendar dates cleanly.
+    """
+    q = (question or "").strip()
+    q_lower = q.lower()
+
+    # 1. Explicit ISO YYYY-MM-DD
+    iso_m = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", q)
+    if iso_m:
+        try:
+            datetime.date.fromisoformat(iso_m.group(1))
+            return iso_m.group(1)
+        except ValueError:
+            pass
+
+    # 2. Explicit DD/MM/YYYY
+    vn_m = re.search(r"\b(0?[1-9]|[12]\d|3[01])/(0?[1-9]|1[0-2])/(20\d{2})\b", q)
+    if vn_m:
+        try:
+            dt = datetime.date(int(vn_m.group(3)), int(vn_m.group(2)), int(vn_m.group(1)))
+            return dt.isoformat()
+        except ValueError:
+            pass
+
+    today = reference_date or _company_today()
+
+    # 3. Relative past days
+    if re.search(r"\bhôm\s+qua\b", q_lower):
+        return (today - datetime.timedelta(days=1)).isoformat()
+    if re.search(r"\bhôm\s+kia\b", q_lower):
+        return (today - datetime.timedelta(days=2)).isoformat()
+
+    # 4. Relative past Sunday ("hôm Chủ Nhật vừa rồi", "Chủ Nhật tuần trước", "Chủ Nhật gần nhất")
+    if re.search(r"\b(?:hôm\s+)?chủ\s+nhật\s+(?:vừa\s+rồi|tuần\s+trước|trước|gần\s+nhất)\b", q_lower):
+        days_back = (today.weekday() - 6) % 7
+        if days_back == 0:
+            days_back = 7
+        return (today - datetime.timedelta(days=days_back)).isoformat()
+
+    # 5. Relative past Saturday ("hôm Thứ Bảy vừa rồi", "Thứ 7 tuần trước")
+    if re.search(r"\b(?:hôm\s+)?thứ\s+(?:bảy|7)\s+(?:vừa\s+rồi|tuần\s+trước|trước|gần\s+nhất)\b", q_lower):
+        days_back = (today.weekday() - 5) % 7
+        if days_back == 0:
+            days_back = 7
+        return (today - datetime.timedelta(days=days_back)).isoformat()
+
+    return None
 
 # Aliases that require a department prefix ("phòng", "bộ phận", "khối", "team") so phrases like
 # "nhân sự toàn công ty" or "quy trình HR" do NOT falsely filter to DEPT_HR.

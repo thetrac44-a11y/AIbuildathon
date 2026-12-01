@@ -124,17 +124,60 @@ function getRoleExperience(user: AuthUser | null): RoleExperience {
   }
 }
 
+function getVerificationBadgeMeta(response: AskResponse): {
+  label: string;
+  isRagOnly: boolean;
+  testId: string;
+  className: string;
+} {
+  const routeType = (response.route?.type || '').toUpperCase();
+  const hasSql = (response.citations?.sql?.length ?? 0) > 0;
+  const hasRag = (response.citations?.rag?.length ?? 0) > 0;
+
+  if (routeType === 'RAG_ONLY' || (hasRag && !hasSql && routeType !== 'HYBRID')) {
+    return {
+      label: 'Đã truy xuất tài liệu',
+      isRagOnly: true,
+      testId: 'verification-badge-rag',
+      className: 'bg-teal-50 text-brand-teal border-teal-200',
+    };
+  }
+  if (routeType === 'HYBRID' || (hasSql && hasRag)) {
+    return {
+      label: 'Đã đối chiếu dữ liệu và tài liệu',
+      isRagOnly: false,
+      testId: 'verification-badge-hybrid',
+      className: 'bg-emerald-50 text-brand-green border-emerald-200',
+    };
+  }
+  if (routeType === 'SQL_ONLY' || hasSql) {
+    return {
+      label: 'Đã xác minh dữ liệu',
+      isRagOnly: false,
+      testId: 'verification-badge-sql',
+      className: 'bg-emerald-50 text-brand-green border-emerald-200',
+    };
+  }
+  return {
+    label: 'Phản hồi đã kiểm soát',
+    isRagOnly: false,
+    testId: 'verification-badge-general',
+    className: 'bg-slate-50 text-slate-600 border-slate-200',
+  };
+}
+
 function getVerificationSummaryLabel(response: AskResponse): string {
   const mode = response.verification?.mode;
-  if (mode === 'gemini_verified') return 'Gemini 2.5 Flash · Đã xác minh số liệu';
+  const badge = getVerificationBadgeMeta(response);
+  if (mode === 'gemini_verified') return `Gemini 2.5 Flash · ${badge.label}`;
   if (mode === 'deterministic_fallback_after_mismatch') {
-    return 'Dự phòng xác định · Đã chặn sai lệch số liệu';
+    return 'Dự phòng xác định · Đã chặn sai lệch';
   }
   if (mode === 'deterministic_fallback_llm_unavailable') {
-    return 'Dự phòng xác định · Kết nối LLM tạm ngắt';
+    return `Tổng hợp từ nguồn chuẩn · ${badge.label}`;
   }
   if (mode === 'security_gate') return 'Cổng bảo mật RBAC / Read-Only';
-  return 'Xác minh trực tiếp từ nguồn chuẩn';
+  return badge.label;
 }
 
 export const AssistantPage: React.FC = () => {
@@ -538,7 +581,7 @@ export const AssistantPage: React.FC = () => {
 
           <div className="flex flex-wrap items-center gap-1.5">
             <StatusBadge label={roleExp.scopeBadge} variant="info" />
-            <StatusBadge label="Chỉ đọc · Xác minh số liệu" variant="approved" />
+            <StatusBadge label="Chỉ đọc · Đối chiếu nguồn" variant="approved" />
           </div>
         </header>
 
@@ -673,11 +716,22 @@ export const AssistantPage: React.FC = () => {
                             Ngữ cảnh nối tiếp
                           </span>
                         )}
-                        {resp?.verification?.verified && status === 'success' && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-emerald-50 text-brand-green border border-emerald-200">
-                            <ShieldCheck className="w-3 h-3" /> Đã xác minh số liệu
-                          </span>
-                        )}
+                        {resp?.verification?.verified && status === 'success' && (() => {
+                          const vBadge = getVerificationBadgeMeta(resp);
+                          return (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${vBadge.className}`}
+                              data-testid={vBadge.testId}
+                            >
+                              {vBadge.isRagOnly ? (
+                                <BookOpen className="w-3 h-3" />
+                              ) : (
+                                <ShieldCheck className="w-3 h-3" />
+                              )}{' '}
+                              {vBadge.label}
+                            </span>
+                          );
+                        })()}
                       </div>
                       {m.createdAt && (
                         <span className="text-[10px] text-slate-400">{m.createdAt}</span>
@@ -743,6 +797,7 @@ export const AssistantPage: React.FC = () => {
                     {/* Markdown Answer Body */}
                     <SafeMarkdown
                       content={m.text}
+                      ragCitations={resp?.citations?.rag}
                       onCitationClick={(cid) =>
                         setHighlightedCitationByMsg((prev) => ({ ...prev, [m.id]: cid }))
                       }

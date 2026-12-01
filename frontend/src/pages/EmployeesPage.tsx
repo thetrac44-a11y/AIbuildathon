@@ -70,6 +70,7 @@ interface EmployeeFormState {
   role: UserRole;
   email: string;
   phone: string;
+  create_account_and_invite: boolean;
 }
 
 const INITIAL_FORM: EmployeeFormState = {
@@ -83,6 +84,7 @@ const INITIAL_FORM: EmployeeFormState = {
   role: 'employee',
   email: '',
   phone: '',
+  create_account_and_invite: true,
 };
 
 export const EmployeesPage: React.FC = () => {
@@ -209,6 +211,7 @@ export const EmployeesPage: React.FC = () => {
       role: emp.role,
       email: emp.email || '',
       phone: emp.phone || '',
+      create_account_and_invite: false,
     });
     setModalOpen(true);
     await fetchEligibleManagers(emp.employee_id);
@@ -272,7 +275,11 @@ export const EmployeesPage: React.FC = () => {
     try {
       if (editingId) {
         // Sprint 1 & 2 security rule: role is NEVER sent/changed via employee profile PATCH
-        await apiFetch(`/employees/${editingId}`, {
+        const updated = await apiFetch<{
+          status: string;
+          email_mismatch?: boolean;
+          email_mismatch_warning?: string | null;
+        }>(`/employees/${editingId}`, {
           method: 'PATCH',
           body: JSON.stringify({
             full_name: form.full_name.trim(),
@@ -284,10 +291,29 @@ export const EmployeesPage: React.FC = () => {
             phone: form.phone.trim() || null,
           }),
         });
-        showToast(`Đã cập nhật hồ sơ nhân viên ${editingId}.`, 'success');
+        if (updated?.email_mismatch && updated.email_mismatch_warning) {
+          showToast(updated.email_mismatch_warning, 'info');
+        } else {
+          showToast(`Đã cập nhật hồ sơ nhân viên ${editingId}.`, 'success');
+        }
       } else {
         // Omit employee_id so backend atomically allocates a collision-free NVxxx ID
-        const created = await apiFetch<{ status: string; employee_id: string }>('/employees', {
+        const created = await apiFetch<{
+          status: string;
+          employee_id: string;
+          email?: string | null;
+          account?: {
+            account_created?: boolean;
+            status?: string;
+            auth_status?: string;
+            message?: string;
+          };
+          invitation?: {
+            sent?: boolean;
+            status?: string;
+            error?: string;
+          } | null;
+        }>('/employees', {
           method: 'POST',
           body: JSON.stringify({
             full_name: form.full_name.trim(),
@@ -299,9 +325,31 @@ export const EmployeesPage: React.FC = () => {
             role: form.role,
             email: form.email.trim() || null,
             phone: form.phone.trim() || null,
+            create_account_and_invite: form.create_account_and_invite,
           }),
         });
-        showToast(`Đã thêm nhân viên mới ${created.employee_id}.`, 'success');
+        if (form.create_account_and_invite) {
+          if (created.invitation?.sent) {
+            showToast(
+              `Đã thêm nhân viên ${created.employee_id}, tạo tài khoản và gửi lời mời kích hoạt tới ${created.email || form.email}.`,
+              'success'
+            );
+          } else if (created.account?.status === 'no_email') {
+            showToast(
+              `Đã thêm nhân viên ${created.employee_id}. Chưa gửi lời mời vì chưa nhập email hợp lệ.`,
+              'info'
+            );
+          } else if (created.invitation && !created.invitation.sent) {
+            showToast(
+              `Đã lưu hồ sơ nhân viên ${created.employee_id}, nhưng gửi email mời thất bại (${created.invitation.error || 'invite_failed'}). Có thể gửi lại tại Quản lý tài khoản.`,
+              'error'
+            );
+          } else {
+            showToast(`Đã thêm nhân viên mới ${created.employee_id}.`, 'success');
+          }
+        } else {
+          showToast(`Đã thêm nhân viên mới ${created.employee_id}.`, 'success');
+        }
       }
       setModalOpen(false);
       loadEmployees();
@@ -820,7 +868,7 @@ export const EmployeesPage: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label htmlFor="employee-email-input" className="block font-medium text-slate-700 mb-1">
-                    Email
+                    Email {!editingId && form.create_account_and_invite ? '(dùng để gửi lời mời kích hoạt)' : ''}
                   </label>
                   <input
                     id="employee-email-input"
@@ -845,6 +893,36 @@ export const EmployeesPage: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {/* Row 7: Supabase Auth Invitation Onboarding Option (Create mode only) */}
+              {!editingId && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 space-y-1.5">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      id="employee-create-invite-checkbox"
+                      type="checkbox"
+                      checked={form.create_account_and_invite}
+                      onChange={(e) =>
+                        setForm({ ...form, create_account_and_invite: e.target.checked })
+                      }
+                      className="mt-0.5 rounded border-slate-300 text-brand-blue focus:ring-brand-blue"
+                    />
+                    <div className="space-y-0.5">
+                      <span className="block font-semibold text-slate-800">
+                        Tạo tài khoản đăng nhập và gửi email kích hoạt cho nhân viên
+                      </span>
+                      <span className="block text-[11px] text-slate-600 leading-relaxed">
+                        Hệ thống sẽ tạo tài khoản liên kết Supabase Auth không lưu mật khẩu sẵn; nhân viên nhận email kích hoạt và tự thiết lập mật khẩu lần đầu. Nếu gửi email thất bại, hồ sơ nhân viên vẫn được lưu an toàn để gửi lại sau.
+                      </span>
+                    </div>
+                  </label>
+                  {form.create_account_and_invite && !form.email.trim() && (
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                      Chưa nhập email: hồ sơ nhân viên vẫn có thể lưu nhưng hệ thống sẽ chưa gửi email lời mời kích hoạt.
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-brand-border">
                 <button

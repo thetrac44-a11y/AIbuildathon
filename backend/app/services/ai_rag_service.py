@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 
 from app.core.security import AuthenticatedUser, write_activity_log
 from app.db.connection import is_postgres_connection
 from app.services.ai_citation_service import build_rag_citations, format_rag_citations_markdown
+from app.services.hr_policy_rag_service import (
+    has_ready_hr_policy_store,
+    retrieve_hr_policy_chunks,
+)
 from app.services.rag_chunker import DEFAULT_CHUNK_OVERLAP, chunk_document_text
 from app.services.rag_document_processor import (
     ExtractedDocument,
@@ -17,15 +22,18 @@ from app.services.rag_document_processor import (
     validate_and_extract_file,
 )
 from app.services.rag_embeddings import (
+    EmbeddingProvider,
     EmbeddingProviderError,
+    get_hr_policy_gemini_embedding_provider,
     read_embedding_settings,
     resolve_embedding_provider,
+    tokenize_vietnamese_for_rag,
     vector_to_json,
     vector_to_pg_literal,
 )
 from app.services.rag_retriever import HybridRetriever, _detect_pgvector_schema, _parse_json_meta
 from app.services.rag_seed_content import BASELINE_RAG_POLICY_CONTENT
-from app.services.rag_security import VALID_DOC_VISIBILITIES, wrap_untrusted_rag_context
+from app.services.rag_security import VALID_DOC_VISIBILITIES, get_allowed_visibilities, wrap_untrusted_rag_context
 
 _RETRIEVER = HybridRetriever()
 
@@ -768,6 +776,337 @@ def upgrade_placeholder_seed_documents(conn: Any) -> Dict[str, Any]:
     return {"upgraded": upgraded, "skipped": skipped}
 
 
+_BOILERPLATE_LINE_PATTERNS = (
+    r"^đơn\s+vị\s+ban\s+hành\s*:",
+    r"^mã\s+tài\s+liệu\s*:",
+    r"^phạm\s+vi\s+áp\s+dụng\s*:",
+    r"^lưu\s+ý\s+khi\s+dùng\s+làm\s+dữ\s+liệu\s+rag\s*:",
+    r"^quan\s+trọng\s*:\s*đây\s+là\s+bản\s+dự\s+thảo",
+    r"^chương\s+[ivx]+\.",
+    r"^phiên\s+bản\s*:\s*1\.0",
+)
+
+
+def _extract_clean_policy_points(chunk: Dict[str, Any]) -> List[str]:
+    """Extract clean, non-boilerplate factual points from a chunk (never dumps raw metadata headers/footers)."""
+    raw = str(chunk.get("sanitized_content") or chunk.get("content") or "").replace("\r\n", "\n").replace("\r", "\n")
+    doc_title_l = str(chunk.get("document_title") or chunk.get("title") or "").strip().lower()
+    section_l = str(chunk.get("section_title") or "").strip().lower()
+    chunk_title_l = str(chunk.get("chunk_title") or "").strip().lower()
+
+    points: List[str] = []
+    for raw_line in raw.split("\n"):
+        line = re.sub(r"^\s*[-•*]\s+", "", raw_line).strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low in (doc_title_l, section_l, chunk_title_l):
+            continue
+        if re.match(r"^điều\s+\d+\s*[.:]", low) and len(line) <= 100:
+            continue
+        if any(re.search(pat, low) for pat in _BOILERPLATE_LINE_PATTERNS):
+            continue
+        points.append(line)
+
+    if not points and raw.strip():
+        points.append(raw.strip().split("\n")[0])
+    return points
+
+
+def _line_token_set(text: str) -> set[str]:
+    return {
+        t
+        for t in tokenize_vietnamese_for_rag(text)
+        if not t.startswith(("bg:", "vbg:", "vn:")) and len(t) >= 2
+    }
+
+
+def _inline_citation_tag(ch: Dict[str, Any], idx: int) -> str:
+    """Build clean inline citation tag: [HR-POL-001, Điều 4] for HR policy docs, or [DOC-idx] for legacy docs."""
+    doc_code = str(ch.get("document_code") or "").strip()
+    article = str(ch.get("article") or "").strip()
+    rule_code = str(ch.get("rule_code") or "").strip()
+    if doc_code:
+        if article:
+            return f"[{doc_code}, {article}]"
+        if rule_code:
+            return f"[{doc_code}, {rule_code}]"
+        return f"[{doc_code}]"
+    return f"[DOC-{idx}]"
+
+
+def _compact_basis_label(ch: Dict[str, Any], idx: int) -> str:
+    doc_code = str(ch.get("document_code") or "").strip()
+    article = str(ch.get("article") or "").strip()
+    rule_code = str(ch.get("rule_code") or "").strip()
+    if doc_code:
+        if article:
+            return f"{doc_code}, {article}"
+        if rule_code:
+            return f"{doc_code}, {rule_code}"
+        return doc_code
+    title = str(ch.get("title") or "Tài liệu nội bộ").strip()
+    return f"[DOC-{idx}] {title}"
+
+
+def _extract_numeric_anchors(text: str) -> set[str]:
+    return set(re.findall(r"\b\d+(?:[:.,]\d+)?\b", text or ""))
+
+
+def _are_policy_points_overlapping(
+    text_a: str,
+    toks_a: set[str],
+    text_b: str,
+    toks_b: set[str],
+) -> bool:
+    """Detect duplicate/overlapping policy statements across multiple chunks so facts are stated once with all sources."""
+    if not toks_a or not toks_b:
+        return False
+    inter = toks_a & toks_b
+    if not inter:
+        return False
+    nums_a = _extract_numeric_anchors(text_a)
+    nums_b = _extract_numeric_anchors(text_b)
+    # Never merge two points if one carries quantitative facts/limits the other lacks!
+    if nums_a != nums_b:
+        # Allow merge ONLY if both describe the exact same core time window (e.g. 08:00–17:00 or 12:00–13:00)
+        if {"08:00", "17:00"}.issubset(nums_a) and {"08:00", "17:00"}.issubset(nums_b):
+            return True
+        if {"12:00", "13:00"}.issubset(nums_a) and {"12:00", "13:00"}.issubset(nums_b):
+            return True
+        return False
+
+    jaccard = len(inter) / max(1, len(toks_a | toks_b))
+    if jaccard >= 0.52:
+        return True
+    containment = len(inter) / max(1, min(len(toks_a), len(toks_b)))
+    if len(inter) >= 4 and containment >= 0.70:
+        return True
+    if nums_a and "8" in nums_a and "giờ" in text_a.lower() and "giờ" in text_b.lower():
+        if not ({"48", "105", "4", "0,5"} & (nums_a | nums_b)):
+            return True
+    return False
+
+
+def _estimate_query_detail_level(question: str) -> str:
+    """Classify query complexity: 'simple' (~50-100w), 'normal' (~80-150w), or 'detailed' (richer)."""
+    q_low = (question or "").strip().lower()
+    if any(
+        k in q_low
+        for k in (
+            "chi tiết",
+            "giải thích",
+            "quy trình",
+            "trình tự",
+            "từng bước",
+            "r1–r8",
+            "r1-r8",
+            "r1 đến r8",
+            "gồm những loại nào",
+            "gồm những gì",
+            "các hình thức",
+            "xử lý kỷ luật",
+        )
+    ):
+        return "detailed"
+    word_count = len([w for w in q_low.split() if w])
+    if word_count <= 11:
+        return "simple"
+    return "normal"
+
+
+def _build_single_draft_notice(has_draft_sources: bool, has_proposed_values: bool) -> str:
+    """Return exactly ONE concise draft/proposed safety notice (never repeated across multiple paragraphs)."""
+    if has_draft_sources and has_proposed_values:
+        return (
+            "> **Lưu ý DỰ THẢO:** Nội dung trích từ tài liệu dự thảo (chưa phải quy định chính thức); "
+            "các giá trị có dấu `[*]` là đề xuất cần Công ty xác nhận và không làm thay đổi logic chấm công/tính lương hiện hành."
+        )
+    if has_draft_sources:
+        return (
+            "> **Lưu ý DỰ THẢO:** Nội dung trích từ tài liệu dự thảo tham khảo, chưa phải quy định chính thức đã ban hành "
+            "và không làm thay đổi logic chấm công/tính lương hiện hành."
+        )
+    if has_proposed_values:
+        return (
+            "> **Lưu ý đề xuất `[*]`:** Các giá trị có dấu `[*]` là đề xuất cần Ban lãnh đạo/Phòng Nhân sự xác nhận trước khi áp dụng chính thức."
+        )
+    return ""
+
+
+def _format_grounded_rag_answer(
+    chunks: List[Dict[str, Any]],
+    citations: List[Dict[str, Any]],
+    question: str = "",
+    query_mode: str = "specific",
+    overview_label: Optional[str] = None,
+    suggested_followups: Optional[List[str]] = None,
+    has_draft_sources: bool = False,
+    has_proposed_values: bool = False,
+) -> str:
+    """Build a concise, deduplicated, grounded policy answer with inline citations and a single draft notice.
+
+    Never copies full raw chunks verbatim; keeps answers compact (simple: ~50-100w, normal: ~80-150w,
+    detailed: complete without truncating critical rules) and preserves all supporting sources.
+    """
+    is_hr_policy_store = any(ch.get("source_store") == "hr_attendance_copilot_documents" for ch in chunks)
+    single_notice = _build_single_draft_notice(has_draft_sources, has_proposed_values)
+
+    # 0. Preserve legacy company_documents formatting 100% untouched for existing Phase 2/3 & Sprint 4 suites
+    if not is_hr_policy_store:
+        excerpt_lines: List[str] = []
+        for idx, ch in enumerate(chunks[:3], start=1):
+            sec = ch.get("section_title") or ch.get("title")
+            body = str(ch.get("sanitized_content") or ch.get("content") or "").strip()
+            excerpt_lines.append(f"- **[DOC-{idx}] {ch['title']} ({ch.get('version_label') or 'v1.0'}) — {sec}:**\n  {body}")
+        cit_footer = format_rag_citations_markdown(citations[:3])
+        legacy_parts = ["Căn cứ tài liệu nội bộ hiện hành:", "\n\n".join(excerpt_lines)]
+        if single_notice:
+            legacy_parts.append(single_notice)
+        if cit_footer:
+            legacy_parts.append(cit_footer)
+        return "\n\n".join(legacy_parts)
+
+    # 1. Overview mode: concise grouped summary across relevant policy documents + drill-down follow-ups
+    if query_mode == "overview" and is_hr_policy_store:
+        heading = overview_label or "Tổng quan quy định nhân sự"
+        group_lines: List[str] = []
+        seen_group_points: List[tuple[str, set[str]]] = []
+        basis_items: List[str] = []
+
+        for idx, ch in enumerate(chunks[:4], start=1):
+            title = str(ch.get("document_title") or ch.get("title") or "Tài liệu nhân sự")
+            tag = _inline_citation_tag(ch, idx)
+            basis = _compact_basis_label(ch, idx)
+            if basis not in basis_items:
+                basis_items.append(basis)
+
+            pts = _extract_clean_policy_points(ch)
+            picked = ""
+            for p in pts:
+                p_toks = _line_token_set(p)
+                if any(_are_policy_points_overlapping(p, p_toks, prev_txt, prev_toks) for prev_txt, prev_toks in seen_group_points):
+                    continue
+                seen_group_points.append((p, p_toks))
+                picked = p
+                break
+            summary_txt = picked or str(ch.get("section_title") or title)
+            if len(summary_txt) > 190:
+                summary_txt = summary_txt[:187].rstrip() + "..."
+            group_lines.append(f"- **{title}** {tag}: {summary_txt}")
+
+        parts: List[str] = [f"### {heading}", "\n".join(group_lines)]
+        if suggested_followups:
+            fu_lines = "\n".join(f"- {q}" for q in suggested_followups[:4])
+            parts.append(f"**Gợi ý tìm hiểu sâu hơn:**\n{fu_lines}")
+        if basis_items:
+            parts.append(f"**Căn cứ:** {'; '.join(basis_items)}.")
+        if single_notice:
+            parts.append(single_notice)
+        return "\n\n".join(parts)
+
+    # 2. Specific mode: extract focused, deduplicated key points with inline citations
+    detail_level = _estimate_query_detail_level(question)
+    q_all_tokens = set(tokenize_vietnamese_for_rag(question))
+    q_tokens = _line_token_set(question)
+    q_bigrams = {t for t in q_all_tokens if t.startswith(("bg:", "vbg:"))}
+    scored_items: List[Dict[str, Any]] = []
+    for idx, ch in enumerate(chunks[:3], start=1):
+        pts = _extract_clean_policy_points(ch)
+        tag = _inline_citation_tag(ch, idx)
+        basis = _compact_basis_label(ch, idx)
+        is_rule_list = any(re.match(r"^R[1-8]\s*:", p) for p in pts)
+        for pos, p in enumerate(pts):
+            p_all = set(tokenize_vietnamese_for_rag(p))
+            p_toks = _line_token_set(p)
+            p_bigrams = {t for t in p_all if t.startswith(("bg:", "vbg:"))}
+            overlap = len(q_tokens & p_toks) if q_tokens else 0
+            bg_overlap = len(q_bigrams & p_bigrams) if q_bigrams else 0
+            rank_bonus = (4 - idx) * 1.1 + (0.4 if pos == 0 else 0.0) + (2.5 if is_rule_list else 0.0)
+            scored_items.append(
+                {
+                    "text": p,
+                    "tokens": p_toks,
+                    "tag": tag,
+                    "basis": basis,
+                    "order": (idx, pos),
+                    "score": overlap * 3.0 + bg_overlap * 4.5 + rank_bonus,
+                    "is_rule_list": is_rule_list,
+                }
+            )
+
+    # Deduplicate overlapping points across chunks while retaining ALL supporting source tags!
+    merged: List[Dict[str, Any]] = []
+    for item in scored_items:
+        dup_target = None
+        for existing in merged:
+            if _are_policy_points_overlapping(item["text"], item["tokens"], existing["text"], existing["tokens"]):
+                dup_target = existing
+                break
+        if dup_target is not None:
+            if item["tag"] not in dup_target["tags"]:
+                dup_target["tags"].append(item["tag"])
+            if item["basis"] not in dup_target["bases"]:
+                dup_target["bases"].append(item["basis"])
+            # Prefer the richer/more specific phrasing if lengths differ mildly, keeping both tags
+            if item["score"] > dup_target["score"]:
+                dup_target["score"] = item["score"]
+        else:
+            merged.append(
+                {
+                    "text": item["text"],
+                    "tokens": item["tokens"],
+                    "tags": [item["tag"]],
+                    "bases": [item["basis"]],
+                    "order": item["order"],
+                    "score": item["score"],
+                    "is_rule_list": item["is_rule_list"],
+                }
+            )
+
+    has_rule_list = any(m["is_rule_list"] for m in merged)
+    if not is_hr_policy_store:
+        max_points = max(12, len(merged))
+    elif has_rule_list:
+        max_points = 10
+    elif detail_level == "simple":
+        max_points = 4
+    elif detail_level == "normal":
+        max_points = 5
+    else:
+        max_points = 7
+
+    if len(merged) > max_points:
+        top_selected = sorted(merged, key=lambda x: (-x["score"], x["order"]))[:max_points]
+        top_selected.sort(key=lambda x: x["order"])
+    else:
+        top_selected = merged
+
+    # Collect ONLY the supporting bases actually used in the selected points (never cite unrelated chunks)
+    used_bases: List[str] = []
+    for m in top_selected:
+        for b in m["bases"]:
+            if b not in used_bases:
+                used_bases.append(b)
+
+    bullet_lines = [f"- {m['text']} {' '.join(m['tags'])}" for m in top_selected]
+    parts = ["\n".join(bullet_lines)]
+
+    if is_hr_policy_store:
+        if used_bases:
+            parts.append(f"**Căn cứ:** {'; '.join(used_bases)}.")
+        if single_notice:
+            parts.append(single_notice)
+    else:
+        cit_footer = format_rag_citations_markdown(citations[:5])
+        if single_notice:
+            parts.append(single_notice)
+        if cit_footer:
+            parts.append(cit_footer)
+
+    return "\n\n".join(parts)
+
+
 def query_rag_knowledge(
     conn: Any,
     user: AuthenticatedUser,
@@ -778,15 +1117,111 @@ def query_rag_knowledge(
     document_type: Optional[str] = None,
     allow_offline_fallback: bool = True,
     override_embedding_provider: Optional[str] = None,
+    hr_policy_embedding_provider: Optional[EmbeddingProvider] = None,
+    hr_policy_document_id: Optional[str] = None,
+    hr_policy_match_threshold: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Phase 2 RAG Service interface (strictly fault-isolated & ready for Phase 3 Hybrid Orchestrator).
+    """Unified RAG Service interface (strictly fault-isolated & RBAC-enforced).
 
-    Guarantees:
-    - Never throws unhandled exceptions into SQL Intelligence when called with fault isolation.
-    - Enforces document RBAC visibility, active/current version, and effective dates.
-    - Sanitizes/quarantines prompt-injection content inside documents.
-    - Refuses to fabricate an answer when retrieval has insufficient evidence.
+    Retrieval priority:
+    1. When `public.hr_attendance_copilot_documents` has 768-d embeddings AND a Gemini 768-d embedding provider
+       is configured (or injected in tests), retrieves via `match_hr_attendance_copilot_documents()`.
+    2. Otherwise falls back cleanly to existing `company_documents` / `document_chunks` HybridRetriever so legacy
+       documents and offline environments keep working without disruption.
     """
+    allowed_vis = get_allowed_visibilities(user)
+    if not allowed_vis:
+        return {
+            "status": "blocked",
+            "mode": mode,
+            "sufficient_evidence": False,
+            "reason": "Tài khoản của bạn không được cấp quyền truy vấn tài liệu nghiệp vụ nhân sự qua RAG.",
+            "answer": "Tài khoản của bạn không được cấp quyền truy vấn tài liệu nghiệp vụ nhân sự qua RAG.",
+            "embedding_model": None,
+            "offline_fallback": False,
+            "chunks": [],
+            "citations": [],
+            "untrusted_context_block": "",
+            "has_draft_sources": False,
+            "has_proposed_values": False,
+            "quarantined_injections": 0,
+            "metrics": {"bm25_ms": 0.0, "vector_ms": 0.0, "total_ms": 0.0, "candidate_count": 0},
+        }
+
+    # 1. Try HR Policy pgvector store (`public.hr_attendance_copilot_documents` + `match_hr_attendance_copilot_documents()`)
+    # ONLY when the table exists with embedded chunks AND a 768-d Gemini embedding provider is ready (or injected).
+    try:
+        use_hr_policy_store = (
+            document_type is None
+            and as_of_date is None
+            and override_embedding_provider is None
+            and has_ready_hr_policy_store(conn)
+        )
+        if use_hr_policy_store:
+            hr_provider = (
+                hr_policy_embedding_provider
+                if hr_policy_embedding_provider is not None
+                else get_hr_policy_gemini_embedding_provider()
+            )
+            if hr_provider is not None:
+                hr_ret = retrieve_hr_policy_chunks(
+                    conn=conn,
+                    query=question,
+                    embedding_provider=hr_provider,
+                    top_k=max(1, min(int(top_k), 10)),
+                    match_threshold=hr_policy_match_threshold,
+                    document_id=hr_policy_document_id,
+                )
+                if not hr_ret["sufficient_evidence"]:
+                    return {
+                        **hr_ret,
+                        "answer": hr_ret["reason"],
+                        "citations": [],
+                        "untrusted_context_block": "",
+                    }
+                chunks = hr_ret["chunks"]
+                citations = build_rag_citations(chunks, retrieval_mode=hr_ret["retrieval_mode"])
+                context_block = wrap_untrusted_rag_context(chunks)
+                grounded_answer = _format_grounded_rag_answer(
+                    chunks=chunks,
+                    citations=citations,
+                    question=question,
+                    query_mode=str(hr_ret.get("query_mode") or "specific"),
+                    overview_label=hr_ret.get("overview_label"),
+                    suggested_followups=hr_ret.get("suggested_followups"),
+                    has_draft_sources=bool(hr_ret.get("has_draft_sources")),
+                    has_proposed_values=bool(hr_ret.get("has_proposed_values")),
+                )
+                return {
+                    **hr_ret,
+                    "answer": grounded_answer,
+                    "citations": citations,
+                    "untrusted_context_block": context_block,
+                }
+    except Exception as exc:
+        if is_postgres_connection(conn):
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        return {
+            "status": "error",
+            "mode": "pgvector_match_hr_documents",
+            "sufficient_evidence": False,
+            "answer": "Hệ thống tra cứu tài liệu chính sách nhân sự (RAG) đang gặp lỗi tạm thời; dữ liệu SQL chấm công vẫn hoạt động bình thường.",
+            "error_detail": str(exc),
+            "embedding_model": None,
+            "offline_fallback": False,
+            "chunks": [],
+            "citations": [],
+            "untrusted_context_block": "",
+            "has_draft_sources": False,
+            "has_proposed_values": False,
+            "quarantined_injections": 0,
+            "metrics": {"bm25_ms": 0.0, "vector_ms": 0.0, "total_ms": 0.0, "candidate_count": 0},
+        }
+
+    # 2. Existing company_documents / document_chunks HybridRetriever (100% preserved)
     try:
         ret = _RETRIEVER.retrieve(
             conn=conn,
@@ -816,6 +1251,8 @@ def query_rag_knowledge(
             "chunks": [],
             "citations": [],
             "untrusted_context_block": "",
+            "has_draft_sources": False,
+            "has_proposed_values": False,
             "quarantined_injections": 0,
             "metrics": {"bm25_ms": 0.0, "vector_ms": 0.0, "total_ms": 0.0, "candidate_count": 0},
         }
@@ -826,6 +1263,8 @@ def query_rag_knowledge(
             "answer": ret["reason"],
             "citations": [],
             "untrusted_context_block": "",
+            "has_draft_sources": False,
+            "has_proposed_values": False,
         }
 
     if not ret["sufficient_evidence"]:
@@ -834,24 +1273,22 @@ def query_rag_knowledge(
             "answer": ret["reason"],
             "citations": [],
             "untrusted_context_block": "",
+            "has_draft_sources": False,
+            "has_proposed_values": False,
         }
 
     chunks = ret["chunks"]
     citations = build_rag_citations(chunks, retrieval_mode=ret["mode"])
     context_block = wrap_untrusted_rag_context(chunks)
-
-    # Deterministic grounded policy summary directly from top sanitized chunks (zero LLM hallucination)
-    excerpt_lines: List[str] = []
-    for idx, ch in enumerate(chunks[:3], start=1):
-        sec = ch.get("section_title") or ch.get("title")
-        body = str(ch.get("sanitized_content") or ch.get("content") or "").strip()
-        excerpt_lines.append(f"- **[DOC-{idx}] {ch['title']} ({ch.get('version_label') or 'v1.0'}) — {sec}:**\n  {body}")
-
-    cit_footer = format_rag_citations_markdown(citations[:3])
-    grounded_answer = (
-        "Căn cứ tài liệu nội bộ hiện hành:\n\n"
-        + "\n\n".join(excerpt_lines)
-        + (f"\n\n{cit_footer}" if cit_footer else "")
+    has_draft = any(bool(c.get("is_draft")) for c in citations)
+    has_proposed = any(bool(c.get("has_proposed_values")) for c in citations)
+    grounded_answer = _format_grounded_rag_answer(
+        chunks=chunks,
+        citations=citations,
+        question=question,
+        query_mode="specific",
+        has_draft_sources=has_draft,
+        has_proposed_values=has_proposed,
     )
 
     return {
@@ -859,4 +1296,6 @@ def query_rag_knowledge(
         "answer": grounded_answer,
         "citations": citations,
         "untrusted_context_block": context_block,
+        "has_draft_sources": has_draft,
+        "has_proposed_values": has_proposed,
     }

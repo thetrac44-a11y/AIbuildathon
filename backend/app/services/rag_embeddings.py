@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import time
 from abc import ABC, abstractmethod
 from collections import Counter
 from dataclasses import dataclass
@@ -13,11 +14,15 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import httpx
 import numpy as np
 
+from app.core.config import settings
 from app.db.connection import is_postgres_connection
 from app.services.ai_entities import strip_vn_accents
 
 LOCAL_EMBEDDING_MODEL_NAME = "local_ngram_v1_256d"
 LOCAL_EMBEDDING_DIM = 256
+DEFAULT_GEMINI_EMBEDDING_MODEL = "gemini-embedding-001"
+HR_POLICY_EMBEDDING_DIM = 768
+TRANSIENT_EMBED_HTTP_STATUSES = {429, 500, 502, 503, 504}
 
 VN_STOPWORDS = {
     "la", "cua", "va", "cac", "nhung", "co", "duoc", "cho", "toi", "minh", "ban",
@@ -56,6 +61,37 @@ HR_CONCEPT_ALIASES: List[Tuple[str, str]] = [
 
 class EmbeddingProviderError(RuntimeError):
     """Raised when an external embedding provider fails or is misconfigured."""
+
+
+class EmbeddingDimensionMismatchError(EmbeddingProviderError):
+    """Raised when an embedding model returns a vector dimension incompatible with the target schema (e.g., != 768)."""
+
+
+def _sanitize_secret(text: str, secret: str) -> str:
+    """Guarantee API keys never appear in error strings, logs, or responses."""
+    msg = str(text or "")
+    if secret:
+        msg = msg.replace(secret, "[REDACTED]")
+    msg = re.sub(r"(?:key|api_key|x-goog-api-key)\s*[=:]\s*[A-Za-z0-9_\-]{12,}", "key=[REDACTED]", msg, flags=re.IGNORECASE)
+    return msg
+
+
+def resolve_gemini_embedding_model(explicit_model: Optional[str] = None) -> str:
+    """Resolve the single authoritative Gemini embedding model from explicit arg or GEMINI_EMBEDDING_MODEL."""
+    candidate = (
+        explicit_model
+        or os.getenv("GEMINI_EMBEDDING_MODEL")
+        or settings.gemini_embedding_model
+        or DEFAULT_GEMINI_EMBEDDING_MODEL
+    ).strip()
+    if candidate.startswith("models/"):
+        candidate = candidate[len("models/") :]
+    return candidate or DEFAULT_GEMINI_EMBEDDING_MODEL
+
+
+def resolve_gemini_api_key() -> str:
+    """Read Gemini API key strictly from server environment variables (never DB, never frontend)."""
+    return (os.getenv("GEMINI_API_KEY") or os.getenv("LLM_API_KEY") or "").strip()
 
 
 @dataclass
@@ -186,55 +222,134 @@ class LocalFeatureHashEmbeddingProvider(EmbeddingProvider):
 
 
 class GeminiEmbeddingProvider(EmbeddingProvider):
-    """Real Google Gemini Embedding API provider via httpx (strictly fails honestly when API is unavailable)."""
+    """Real Google Gemini Embedding API provider via httpx.
+
+    Security & Compatibility Guarantees:
+    - Uses a single unified model (`GEMINI_EMBEDDING_MODEL`, default `gemini-embedding-001`)
+      and fixed `outputDimensionality=768` for BOTH documents (`RETRIEVAL_DOCUMENT`) and queries (`RETRIEVAL_QUERY`).
+    - Sends API key strictly via HTTP header `x-goog-api-key` (never in URL query string or logs).
+    - Strictly enforces expected vector dimensionality (`768`): raises `EmbeddingDimensionMismatchError`
+      rather than silently changing dimension.
+    - Applies L2 normalization for consistent cosine similarity on truncated Matryoshka vectors.
+    """
 
     def __init__(
         self,
         api_key: str,
-        model_name: str = "text-embedding-004",
-        timeout_seconds: float = 12.0,
+        model_name: Optional[str] = None,
+        output_dimensionality: int = HR_POLICY_EMBEDDING_DIM,
+        timeout_seconds: float = 15.0,
+        max_retries: int = 2,
     ) -> None:
         if not api_key or not api_key.strip():
-            raise EmbeddingProviderError("Thiếu LLM_API_KEY để gọi Gemini Embedding API.")
+            raise EmbeddingProviderError("Thiếu GEMINI_API_KEY / LLM_API_KEY để gọi Gemini Embedding API.")
+        if int(output_dimensionality) <= 0:
+            raise EmbeddingProviderError("output_dimensionality phải là số nguyên dương.")
         self._api_key = api_key.strip()
-        self.model_name = model_name.strip() or "text-embedding-004"
-        self.dimension = 768
+        self.model_name = resolve_gemini_embedding_model(model_name)
+        self.output_dimensionality = int(output_dimensionality)
+        self.dimension = int(output_dimensionality)
         self.is_offline = False
-        self._timeout = timeout_seconds
+        self._timeout = float(timeout_seconds)
+        self._max_retries = max(0, min(int(max_retries), 4))
 
     def _call_embed(self, text: str, task_type: str) -> List[float]:
         model_path = self.model_name if self.model_name.startswith("models/") else f"models/{self.model_name}"
         url = f"https://generativelanguage.googleapis.com/v1beta/{model_path}:embedContent"
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self._api_key,
+        }
         payload = {
             "model": model_path,
-            "content": {"parts": [{"text": text[:8000]}]},
+            "content": {"parts": [{"text": (text or "")[:8000]}]},
             "taskType": task_type,
+            "outputDimensionality": self.output_dimensionality,
         }
-        try:
-            with httpx.Client(timeout=self._timeout) as client:
-                resp = client.post(url, params={"key": self._api_key}, json=payload)
-            if resp.status_code != 200:
-                raise EmbeddingProviderError(f"Gemini Embedding API lỗi HTTP {resp.status_code}: {resp.text[:200]}")
-            data = resp.json()
-            values = data.get("embedding", {}).get("values")
-            if not isinstance(values, list) or not values:
-                raise EmbeddingProviderError("Gemini Embedding API trả về vector rỗng.")
-            arr = np.asarray(values, dtype=np.float64)
-            norm = float(np.linalg.norm(arr))
-            if norm > 1e-12:
-                arr = arr / norm
-            self.dimension = int(arr.shape[0])
-            return [round(float(x), 6) for x in arr.tolist()]
-        except EmbeddingProviderError:
-            raise
-        except Exception as exc:
-            raise EmbeddingProviderError(f"Không thể kết nối Gemini Embedding API: {exc}") from exc
+
+        total_attempts = self._max_retries + 1
+        last_error: Optional[Exception] = None
+
+        for attempt in range(1, total_attempts + 1):
+            try:
+                with httpx.Client(timeout=self._timeout) as client:
+                    resp = client.post(url, headers=headers, json=payload)
+
+                if resp.status_code == 200:
+                    data = resp.json()
+                    values = data.get("embedding", {}).get("values")
+                    if not isinstance(values, list) or not values:
+                        raise EmbeddingProviderError("Gemini Embedding API trả về vector rỗng.")
+
+                    arr = np.asarray(values, dtype=np.float64)
+                    if arr.ndim != 1 or not np.all(np.isfinite(arr)):
+                        raise EmbeddingProviderError("Gemini Embedding API trả về giá trị vector không hợp lệ (NaN/Inf).")
+
+                    actual_dim = int(arr.shape[0])
+                    if actual_dim != self.output_dimensionality:
+                        raise EmbeddingDimensionMismatchError(
+                            f"Model embedding '{self.model_name}' trả về {actual_dim} chiều, không tương thích với "
+                            f"yêu cầu {self.output_dimensionality} chiều (vector({self.output_dimensionality})). "
+                            "Hệ thống không tự ý thay đổi dimension; vui lòng dùng model hỗ trợ "
+                            f"outputDimensionality={self.output_dimensionality} (như gemini-embedding-001) "
+                            "hoặc đề xuất migration bảng an toàn."
+                        )
+
+                    norm = float(np.linalg.norm(arr))
+                    if norm <= 1e-12:
+                        raise EmbeddingProviderError("Gemini Embedding API trả về vector chuẩn 0 không hợp lệ.")
+                    arr = arr / norm
+                    return [round(float(x), 6) for x in arr.tolist()]
+
+                body_preview = _sanitize_secret(resp.text[:220], self._api_key)
+                if resp.status_code == 400 and "outputdimensionality" in body_preview.lower():
+                    raise EmbeddingDimensionMismatchError(
+                        f"Model embedding '{self.model_name}' không hỗ trợ outputDimensionality={self.output_dimensionality} "
+                        f"(HTTP 400: {body_preview}). Không tự động đổi dimension; cần đổi model tương thích hoặc migration an toàn."
+                    )
+
+                err = EmbeddingProviderError(f"Gemini Embedding API lỗi HTTP {resp.status_code}: {body_preview}")
+                last_error = err
+                if resp.status_code not in TRANSIENT_EMBED_HTTP_STATUSES or attempt == total_attempts:
+                    raise err
+
+            except EmbeddingDimensionMismatchError:
+                raise
+            except EmbeddingProviderError:
+                if attempt == total_attempts:
+                    raise
+            except Exception as exc:
+                safe_msg = _sanitize_secret(str(exc), self._api_key)
+                last_error = EmbeddingProviderError(f"Không thể kết nối Gemini Embedding API: {safe_msg}")
+                if attempt == total_attempts:
+                    raise last_error from exc
+
+            time.sleep(min(0.5 * (2 ** (attempt - 1)), 2.0))
+
+        raise last_error or EmbeddingProviderError("Gemini Embedding API thất bại không xác định.")
 
     def embed_texts(self, texts: Sequence[str]) -> List[List[float]]:
         return [self._call_embed(t, "RETRIEVAL_DOCUMENT") for t in texts]
 
     def embed_query(self, text: str) -> List[float]:
         return self._call_embed(text, "RETRIEVAL_QUERY")
+
+
+def get_hr_policy_gemini_embedding_provider(
+    *,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+    output_dimensionality: int = HR_POLICY_EMBEDDING_DIM,
+) -> Optional[GeminiEmbeddingProvider]:
+    """Build the unified Gemini 768-d embedding provider for HR policy documents & queries (None if key unset)."""
+    resolved_key = (api_key if api_key is not None else resolve_gemini_api_key()).strip()
+    if not resolved_key:
+        return None
+    return GeminiEmbeddingProvider(
+        api_key=resolved_key,
+        model_name=resolve_gemini_embedding_model(model_name),
+        output_dimensionality=output_dimensionality,
+    )
 
 
 def read_embedding_settings(conn: Any) -> Dict[str, Any]:
@@ -276,13 +391,17 @@ def resolve_embedding_provider(
     requested = (override_provider or cfg["provider"] or "local_bm25_hybrid").strip().lower()
 
     if requested == "gemini":
-        api_key = (os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
+        api_key = resolve_gemini_api_key()
         if api_key:
             model = cfg["model_name"]
-            if not model or "text-embedding-3" in model or model.startswith("local_"):
-                model = "text-embedding-004"
+            if not model or "text-embedding-3" in model or model.startswith("local_") or model == "text-embedding-004":
+                model = resolve_gemini_embedding_model()
             return EmbeddingResolution(
-                provider=GeminiEmbeddingProvider(api_key=api_key, model_name=model),
+                provider=GeminiEmbeddingProvider(
+                    api_key=api_key,
+                    model_name=model,
+                    output_dimensionality=HR_POLICY_EMBEDDING_DIM,
+                ),
                 requested_provider="gemini",
                 offline_fallback=False,
             )

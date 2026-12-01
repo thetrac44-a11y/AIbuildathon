@@ -139,18 +139,33 @@ describe('Phase 4 AI Frontend UX — AssistantPage, Citations, Analytics & Conve
       />
     );
 
+    // Entire CitationCards panel (SQL + RAG) MUST be collapsed by default
+    expect(screen.queryByTestId('citations-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sql-citations-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('rag-citations-section')).not.toBeInTheDocument();
+    expect(screen.getByTestId('citations-toggle')).toHaveTextContent('Nguồn tham khảo (1 dữ liệu SQL · 1 tài liệu)');
+    expect(screen.getByTestId('citations-toggle')).toHaveTextContent('Xem chi tiết');
+
+    // Expand CitationCards panel -> both SQL and RAG sections with full metadata become visible
+    fireEvent.click(screen.getByTestId('citations-toggle'));
+    expect(screen.getByTestId('citations-panel')).toBeInTheDocument();
     expect(screen.getByTestId('sql-citations-section')).toBeInTheDocument();
     expect(screen.getByText('Thống kê lượt đi muộn')).toBeInTheDocument();
     expect(screen.getByText(/Phạm vi: Cá nhân \(NV007\)/)).toBeInTheDocument();
 
     expect(screen.getByTestId('rag-citations-section')).toBeInTheDocument();
+    expect(screen.getByTestId('rag-citations-list')).toBeInTheDocument();
     expect(screen.getByText('Cẩm nang cảnh báo R1-R8')).toBeInTheDocument();
     expect(screen.getByText('v1.1')).toBeInTheDocument();
-    expect(screen.getByText('Trang 2')).toBeInTheDocument();
+    expect(screen.getByText(/Trang 2/)).toBeInTheDocument();
     expect(screen.getByText('Quy tắc R1')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Cẩm nang cảnh báo R1-R8/i }));
     expect(screen.getByText(/từ 5 ngày đi muộn quá 5 phút/i)).toBeInTheDocument();
+
+    // Collapse entire CitationCards back cleanly
+    fireEvent.click(screen.getByTestId('citations-toggle'));
+    expect(screen.queryByTestId('citations-panel')).not.toBeInTheDocument();
 
     // Empty citations -> renders nothing (zero fabrication!)
     rerender(<CitationCards citations={{ sql: [], rag: [] }} />);
@@ -636,5 +651,212 @@ describe('Phase 4 AI Frontend UX — AssistantPage, Citations, Analytics & Conve
     expect(textContent).not.toContain('late_days');
     expect(textContent).toContain('Trạng thái xử lý');
     expect(textContent).toContain('Đang mở');
+  });
+
+  it('12. CitationCards collapses RAG references by default, opens/closes cleanly, shows single DỰ THẢO banner and full metadata', () => {
+    render(
+      <CitationCards
+        citations={{
+          sql: [
+            {
+              type: 'sql',
+              source_label: 'Chấm công theo ngày',
+              scope_label: 'Toàn công ty',
+              period: '2026-11',
+              record_count: 3,
+              tool_name: 'get_daily_attendance',
+              verified: true,
+            },
+          ],
+          rag: [
+            {
+              type: 'rag',
+              citation_id: 'DOC-1',
+              document_id: 100401,
+              document_code: 'HR-ATT-001',
+              document_title: 'QUY CHẾ CHẤM CÔNG',
+              title: 'QUY CHẾ CHẤM CÔNG',
+              document_version: '1.0',
+              version_label: 'v1.0',
+              document_status: 'DỰ THẢO',
+              is_draft: true,
+              has_proposed_values: true,
+              article: 'Điều 10',
+              section_title: 'Điều 10. Làm thêm giờ',
+              chunk_id: 34,
+              similarity: 0.87,
+              excerpt: 'Làm thêm giờ phải đăng ký và được phê duyệt trước [*].',
+            },
+          ],
+        }}
+      />
+    );
+
+    // Entire CitationCards (SQL + RAG) collapsed by default behind compact 1-line toggle
+    expect(screen.queryByTestId('citations-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sql-citations-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('rag-citations-section')).not.toBeInTheDocument();
+    expect(screen.getByTestId('citations-toggle')).toHaveTextContent('Nguồn tham khảo (1 dữ liệu SQL · 1 tài liệu)');
+    expect(screen.getByTestId('citations-toggle')).toHaveTextContent('Xem chi tiết');
+    expect(screen.getByTestId('rag-draft-badge-summary')).toHaveTextContent('DỰ THẢO');
+    expect(screen.queryByText('HR-ATT-001')).not.toBeInTheDocument();
+
+    // Open details -> single draft warning banner + full SQL & RAG card metadata
+    fireEvent.click(screen.getByTestId('citations-toggle'));
+    expect(screen.getByTestId('citations-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('sql-citations-section')).toBeInTheDocument();
+    expect(screen.getByTestId('rag-citations-list')).toBeInTheDocument();
+    expect(screen.getAllByTestId('rag-draft-warning-banner')).toHaveLength(1);
+    expect(screen.getByText('DOC-1')).toBeInTheDocument();
+    expect(screen.getByText('HR-ATT-001')).toBeInTheDocument();
+    expect(screen.getByText('QUY CHẾ CHẤM CÔNG')).toBeInTheDocument();
+    expect(screen.getByText('v1.0')).toBeInTheDocument();
+    expect(screen.getByText('Điều 10. Làm thêm giờ')).toBeInTheDocument();
+    expect(screen.getByText(/Độ khớp 87%/)).toBeInTheDocument();
+    expect(screen.getByText('Đề xuất [*]')).toBeInTheDocument();
+
+    // Expand excerpt inside card
+    fireEvent.click(screen.getByRole('button', { name: /QUY CHẾ CHẤM CÔNG/i }));
+    expect(screen.getByText(/Làm thêm giờ phải đăng ký và được phê duyệt trước/i)).toBeInTheDocument();
+
+    // Close details back -> entire CitationCards panel hidden again
+    fireEvent.click(screen.getByTestId('citations-toggle'));
+    expect(screen.queryByTestId('citations-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('citations-toggle')).toHaveTextContent('Xem chi tiết');
+  });
+
+  it('13. Differentiates verification status badges strictly across RAG_ONLY, SQL_ONLY, and HYBRID (never shows Đã xác minh số liệu for RAG)', async () => {
+    const queue = [
+      {
+        status: 'success',
+        answer: 'Thời gian làm việc hành chính theo tài liệu DỰ THẢO là 08:00–17:00 [*] [HR-POL-001, Điều 4].',
+        route: { type: 'RAG_ONLY', rationale: 'Truy vấn chính sách nội bộ qua RAG.' },
+        table: null,
+        chart: null,
+        citations: {
+          sql: [],
+          rag: [
+            {
+              type: 'rag',
+              citation_id: 'DOC-1',
+              document_id: 1001,
+              document_code: 'HR-POL-001',
+              document_title: 'NỘI QUY LAO ĐỘNG',
+              title: 'NỘI QUY LAO ĐỘNG',
+              version_label: 'v1.0',
+              document_status: 'DỰ THẢO',
+              is_draft: true,
+              has_proposed_values: true,
+              article: 'Điều 4',
+              excerpt: 'Ca làm việc 08:00–17:00 [*].',
+            },
+          ],
+        },
+        verification: { verified: true, mode: 'gemini_verified' },
+      },
+      {
+        status: 'success',
+        answer: 'Phòng Nhân sự có tỷ lệ đi muộn 6.9%.',
+        route: { type: 'SQL_ONLY', rationale: 'Truy vấn SQL.' },
+        table: null,
+        chart: null,
+        citations: {
+          sql: [
+            {
+              type: 'sql',
+              source_label: 'So sánh phòng ban',
+              scope_label: 'Toàn công ty',
+              record_count: 5,
+              verified: true,
+            },
+          ],
+          rag: [],
+        },
+        verification: { verified: true, mode: 'gemini_verified' },
+      },
+      {
+        status: 'success',
+        answer: 'Dữ liệu ngày 2026-11-29 và quy định Chủ Nhật [DOC-1] (DỰ THẢO).',
+        route: { type: 'HYBRID', rationale: 'Kết hợp SQL + RAG.' },
+        table: null,
+        chart: null,
+        citations: {
+          sql: [
+            {
+              type: 'sql',
+              source_label: 'Chấm công theo ngày',
+              scope_label: 'Toàn công ty',
+              record_count: 3,
+              verified: true,
+            },
+          ],
+          rag: [
+            {
+              type: 'rag',
+              citation_id: 'DOC-1',
+              document_id: 1002,
+              document_code: 'HR-ATT-001',
+              document_title: 'QUY CHẾ CHẤM CÔNG',
+              title: 'QUY CHẾ CHẤM CÔNG',
+              version_label: 'v1.0',
+              document_status: 'DỰ THẢO',
+              is_draft: true,
+              article: 'Điều 7',
+              excerpt: 'Cách tính công.',
+            },
+          ],
+        },
+        verification: { verified: true, mode: 'gemini_verified' },
+      },
+    ];
+    let idx = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, opts?: RequestInit) => {
+        if (url.includes('/assistant/ask') && opts?.method === 'POST') {
+          const body = queue[Math.min(idx, queue.length - 1)];
+          idx += 1;
+          return Promise.resolve({ ok: true, status: 200, json: async () => body });
+        }
+        if (url.includes('/assistant/suggestions')) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ suggestions: [] }) });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ total: 0, limit: 15, offset: 0, has_more: false, items: [] }),
+        });
+      })
+    );
+
+    renderAssistant('hr');
+    const composer = screen.getByLabelText('Nhập câu hỏi cho Trợ lý AI');
+    const sendBtn = screen.getByRole('button', { name: /Gửi/i });
+
+    // 1. RAG_ONLY -> "Đã truy xuất tài liệu", NEVER "Đã xác minh số liệu", CitationCards collapsed by default, NO DOC-1 badge in answer
+    fireEvent.change(composer, { target: { value: 'Công ty quy định giờ làm việc thế nào?' } });
+    fireEvent.click(sendBtn);
+    const ragBadge = await screen.findByTestId('verification-badge-rag');
+    expect(ragBadge).toHaveTextContent('Đã truy xuất tài liệu');
+    expect(screen.queryByText(/Đã xác minh số liệu/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('citations-panel')).not.toBeInTheDocument();
+    expect(screen.queryByText('DOC-1')).not.toBeInTheDocument();
+
+    // Clicking minimalist inline (HR-POL-001, Điều 4) link auto-opens the collapsed panel & expands matching excerpt!
+    fireEvent.click(screen.getByRole('button', { name: 'HR-POL-001, Điều 4' }));
+    expect(await screen.findByText(/Ca làm việc 08:00–17:00/i)).toBeInTheDocument();
+
+    // 2. SQL_ONLY -> "Đã xác minh dữ liệu"
+    fireEvent.change(composer, { target: { value: 'Phòng nào đi muộn cao nhất?' } });
+    fireEvent.click(sendBtn);
+    const sqlBadge = await screen.findByTestId('verification-badge-sql');
+    expect(sqlBadge).toHaveTextContent('Đã xác minh dữ liệu');
+
+    // 3. HYBRID -> "Đã đối chiếu dữ liệu và tài liệu"
+    fireEvent.change(composer, { target: { value: 'Làm Chủ Nhật tính công thế nào và Chủ Nhật vừa rồi có mấy người đi làm?' } });
+    fireEvent.click(sendBtn);
+    const hybridBadge = await screen.findByTestId('verification-badge-hybrid');
+    expect(hybridBadge).toHaveTextContent('Đã đối chiếu dữ liệu và tài liệu');
   });
 });

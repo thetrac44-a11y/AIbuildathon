@@ -28,14 +28,33 @@ from app.core.security import (
 )
 from app.db.connection import DB_INTEGRITY_ERRORS, is_postgres_connection
 from app.schemas.auth import (
+    AccountChangeEmailRequest,
     AccountCreateRequest,
+    AccountRevokeInvitationRequest,
     AccountUpdateRequest,
     EmployeeCreateRequest,
     EmployeeUpdateRequest,
+    LinkExistingAuthUserRequest,
+    MigrationBulkInviteRequest,
+    MigrationSingleInviteRequest,
 )
 from app.schemas.common import RoleEnum
+from app.services.account_invitation_service import (
+    build_migration_dry_run,
+    change_account_email,
+    create_account_for_employee_and_invite,
+    execute_bulk_migration_invites,
+    is_valid_email,
+    link_existing_auth_user,
+    list_account_invitations_history,
+    normalize_email,
+    revoke_account_invitation,
+    send_account_invitation,
+    sync_expired_invitations,
+)
 from app.services.metrics_service import compute_attendance_rates
 from app.services.notification_service import notify_account_created
+from app.services.supabase_auth_service import get_supabase_auth_service
 
 router = APIRouter(prefix="/api", tags=["dashboard-and-admin"])
 
@@ -787,17 +806,40 @@ def create_employee(
 
             validated_manager_id = _validate_direct_manager(conn, payload.manager_id, emp_id)
 
-            email = payload.email.strip().lower() if payload.email else f"{emp_id.lower()}@company.vn"
-            email_exists = conn.execute(
-                "SELECT 1 FROM employees WHERE LOWER(email) = ?",
-                (email,),
-            ).fetchone()
-            if email_exists:
-                conn.rollback()
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Email {email} đã được sử dụng bởi nhân viên khác.",
-                )
+            raw_email = normalize_email(payload.email)
+            if payload.create_account_and_invite:
+                if raw_email is not None and not is_valid_email(raw_email):
+                    conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Email không đúng định dạng hợp lệ để tạo tài khoản và gửi lời mời kích hoạt.",
+                    )
+                email = raw_email
+            else:
+                email = raw_email if raw_email else f"{emp_id.lower()}@company.vn"
+
+            if email:
+                email_exists = conn.execute(
+                    "SELECT 1 FROM employees WHERE LOWER(email) = ?",
+                    (email,),
+                ).fetchone()
+                if email_exists:
+                    conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Email {email} đã được sử dụng bởi nhân viên khác.",
+                    )
+                if payload.create_account_and_invite:
+                    user_email_exists = conn.execute(
+                        "SELECT 1 FROM users WHERE LOWER(username) = ?",
+                        (email,),
+                    ).fetchone()
+                    if user_email_exists:
+                        conn.rollback()
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Email {email} đã thuộc một tài khoản đăng nhập khác trong hệ thống.",
+                        )
 
             conn.execute(
                 """
@@ -835,7 +877,35 @@ def create_employee(
                 after_obj=audit_after,
             )
             conn.commit()
-            return {"status": "ok", "employee_id": emp_id, "auto_generated": is_auto_generated}
+
+            response_payload: Dict[str, Any] = {
+                "status": "ok",
+                "employee_id": emp_id,
+                "auto_generated": is_auto_generated,
+                "email": email,
+            }
+            if payload.create_account_and_invite:
+                account_res = create_account_for_employee_and_invite(
+                    conn,
+                    actor=current_user,
+                    employee_id=emp_id,
+                    send_invite=True,
+                    raise_on_provider_error=False,
+                )
+                if account_res.get("account_created"):
+                    notify_account_created(
+                        conn,
+                        new_user_id=account_res["user_id"],
+                        username=account_res["username"],
+                        employee_id=emp_id,
+                        employee_name=payload.full_name.strip(),
+                        role_code=payload.role.value,
+                        actor_user_id=current_user.user_id,
+                        actor_name=current_user.full_name,
+                    )
+                response_payload["account"] = account_res
+                response_payload["invitation"] = account_res.get("invitation")
+            return response_payload
         except HTTPException:
             conn.rollback()
             raise
@@ -948,7 +1018,7 @@ def update_employee(
             return {"status": "ok", "employee_id": employee_id, "employee": before_dict}
 
         linked_user = conn.execute(
-            f"SELECT user_id, is_active FROM users WHERE employee_id = ?{emp_lock_suffix}",
+            f"SELECT user_id, username, is_active, auth_user_id FROM users WHERE employee_id = ?{emp_lock_suffix}",
             (employee_id,),
         ).fetchone()
 
@@ -988,6 +1058,19 @@ def update_employee(
             sync_user_role_mapping(conn, linked_user["user_id"], updates["role"], assigned_by_user_id=current_user.user_id)
 
         after_row = conn.execute("SELECT * FROM employees WHERE employee_id = ?", (employee_id,)).fetchone()
+        after_emp = dict(after_row)
+        email_mismatch = False
+        email_mismatch_warning = None
+        if linked_user:
+            emp_email_norm = normalize_email(after_emp.get("email"))
+            user_email_norm = normalize_email(linked_user["username"])
+            if emp_email_norm and user_email_norm and emp_email_norm != user_email_norm:
+                email_mismatch = True
+                email_mismatch_warning = (
+                    f"Email hồ sơ nhân viên ({emp_email_norm}) đang khác email đăng nhập ({user_email_norm}). "
+                    "Hệ thống không tự ý đổi email Supabase Auth — vui lòng dùng chức năng Đổi email trong Quản lý tài khoản để đồng bộ an toàn."
+                )
+
         write_activity_log(
             conn,
             actor_user_id=current_user.user_id,
@@ -995,10 +1078,15 @@ def update_employee(
             entity_type="employee",
             entity_id=employee_id,
             before_obj=before_dict,
-            after_obj=dict(after_row),
+            after_obj={**after_emp, "email_mismatch_detected": email_mismatch},
         )
         conn.commit()
-        return {"status": "ok", "employee": dict(after_row)}
+        return {
+            "status": "ok",
+            "employee": after_emp,
+            "email_mismatch": email_mismatch,
+            "email_mismatch_warning": email_mismatch_warning,
+        }
     except HTTPException:
         raise
     except Exception:
@@ -1014,9 +1102,11 @@ def update_employee(
 def list_accounts(
     search: Optional[str] = Query(default=None),
     role: Optional[str] = Query(default=None),
+    auth_status: Optional[str] = Query(default=None),
     current_user: AuthenticatedUser = Depends(require_permissions("account.manage", "account.manage.business")),
     conn: sqlite3.Connection = Depends(get_db_dependency),
 ):
+    sync_expired_invitations(conn)
     is_system_admin = current_user.has_permission("account.manage")
     where_clauses = ["1 = 1"]
     params: List[Any] = []
@@ -1032,10 +1122,13 @@ def list_accounts(
             )
         where_clauses.append("e.role = ?")
         params.append(role)
+    if auth_status and auth_status != "all":
+        where_clauses.append("u.auth_status = ?")
+        params.append(auth_status)
     if search:
         like = f"%{search.strip()}%"
-        where_clauses.append("(u.username LIKE ? OR e.employee_id LIKE ? OR e.full_name LIKE ?)")
-        params.extend([like, like, like])
+        where_clauses.append("(u.username LIKE ? OR e.employee_id LIKE ? OR e.full_name LIKE ? OR e.email LIKE ?)")
+        params.extend([like, like, like, like])
 
     rows = conn.execute(
         f"""
@@ -1047,9 +1140,17 @@ def list_accounts(
             e.department_id,
             d.name AS department_name,
             e.role,
+            e.email AS employee_email,
             u.is_active,
             e.employment_status,
             u.must_change_password,
+            u.auth_user_id,
+            u.auth_status,
+            u.invited_at,
+            u.invite_expires_at,
+            u.activated_at,
+            u.auth_last_error,
+            u.legacy_login_disabled_at,
             u.last_login_at,
             u.created_at
         FROM users u
@@ -1060,15 +1161,53 @@ def list_accounts(
         """,
         params,
     ).fetchall()
+
+    latest_inv_by_user: Dict[str, Dict[str, Any]] = {}
+    for inv in conn.execute(
+        """
+        SELECT invitation_id, user_id, invitation_status, sent_at, expires_at,
+               accepted_at, revoked_at, resend_count, last_error
+        FROM account_invitations
+        ORDER BY invitation_id DESC
+        """
+    ).fetchall():
+        uid = str(inv["user_id"])
+        if uid not in latest_inv_by_user:
+            d_inv = dict(inv)
+            for k in ("sent_at", "expires_at", "accepted_at", "revoked_at"):
+                v = d_inv.get(k)
+                d_inv[k] = v.isoformat() if hasattr(v, "isoformat") else (str(v) if v is not None else None)
+            latest_inv_by_user[uid] = d_inv
+
+    items = []
+    for r in rows:
+        item = dict(r)
+        if item.get("auth_user_id"):
+            item["auth_user_id"] = str(item["auth_user_id"])
+        for k in ("invited_at", "invite_expires_at", "activated_at", "legacy_login_disabled_at", "last_login_at", "created_at"):
+            v = item.get(k)
+            item[k] = v.isoformat() if hasattr(v, "isoformat") else (str(v) if v is not None else None)
+        st = str(item.get("auth_status") or "legacy")
+        item["auth_status"] = st
+        item["auth_provider"] = "supabase" if (st == "active" or item.get("auth_user_id")) else "legacy"
+        u_em = normalize_email(item.get("username"))
+        e_em = normalize_email(item.get("employee_email"))
+        item["email_mismatch"] = bool(u_em and e_em and u_em != e_em)
+        item["latest_invitation"] = latest_inv_by_user.get(item["user_id"])
+        items.append(item)
+
     return {
-        "total": len(rows),
+        "total": len(items),
         "can_manage_all_roles": is_system_admin,
+        "auth_migration_mode": settings.auth_migration_mode,
+        "supabase_auth_enabled": settings.supabase_auth_enabled,
+        "smtp_configured": settings.supabase_smtp_configured,
         "assignable_roles": (
             ["employee", "manager", "hr", "executive", "admin"]
             if is_system_admin
             else ["employee", "manager", "hr"]
         ),
-        "items": [dict(r) for r in rows],
+        "items": items,
     }
 
 
@@ -1082,7 +1221,7 @@ def list_unlinked_employees_for_accounts(
     role_filter = "" if is_system_admin else "AND e.role IN ('employee', 'manager', 'hr')"
     rows = conn.execute(
         f"""
-        SELECT e.employee_id, e.full_name, d.name AS department_name, e.role
+        SELECT e.employee_id, e.full_name, e.email, d.name AS department_name, e.role
         FROM employees e
         JOIN departments d ON d.department_id = e.department_id
         LEFT JOIN users u ON u.employee_id = e.employee_id
@@ -1095,6 +1234,35 @@ def list_unlinked_employees_for_accounts(
     return {"total": len(rows), "items": [dict(r) for r in rows]}
 
 
+@router.post("/employees/{employee_id}/create-and-invite-account", status_code=status.HTTP_201_CREATED)
+def create_and_invite_account_for_employee(
+    employee_id: str,
+    current_user: AuthenticatedUser = Depends(require_permissions("account.manage", "account.manage.business")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    """Create a passwordless Supabase Auth account for an existing unlinked employee and send invite email."""
+    res = create_account_for_employee_and_invite(
+        conn,
+        actor=current_user,
+        employee_id=employee_id,
+        send_invite=True,
+        raise_on_provider_error=False,
+    )
+    if res.get("account_created"):
+        emp = conn.execute("SELECT full_name FROM employees WHERE employee_id = ?", (employee_id,)).fetchone()
+        notify_account_created(
+            conn,
+            new_user_id=res["user_id"],
+            username=res["username"],
+            employee_id=employee_id,
+            employee_name=str(emp["full_name"] if emp else employee_id),
+            role_code=res["role"],
+            actor_user_id=current_user.user_id,
+            actor_name=current_user.full_name,
+        )
+    return {"status": "ok", **res}
+
+
 @router.post("/accounts", status_code=status.HTTP_201_CREATED)
 def create_account(
     payload: AccountCreateRequest,
@@ -1103,7 +1271,10 @@ def create_account(
 ):
     is_system_admin = current_user.has_permission("account.manage")
     username = payload.username.strip().lower()
-    emp = conn.execute("SELECT employee_id, full_name, role FROM employees WHERE employee_id = ?", (payload.employee_id,)).fetchone()
+    emp = conn.execute(
+        "SELECT employee_id, full_name, role, email FROM employees WHERE employee_id = ?",
+        (payload.employee_id,),
+    ).fetchone()
     if not emp:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy nhân viên để liên kết tài khoản.")
 
@@ -1119,18 +1290,49 @@ def create_account(
     if conn.execute("SELECT 1 FROM users WHERE employee_id = ?", (payload.employee_id,)).fetchone():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Nhân viên này đã có tài khoản đăng nhập.")
 
+    effective_mode = payload.auth_mode or ("legacy" if payload.password else "supabase_invite")
+    if effective_mode == "legacy":
+        if settings.auth_migration_mode == "supabase_only":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Hệ thống đã bật chế độ supabase_only — không được phép tạo tài khoản legacy mới.",
+            )
+        if not payload.password:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tài khoản legacy yêu cầu mật khẩu tối thiểu 6 ký tự.",
+            )
+    else:
+        if not is_valid_email(username):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tài khoản Supabase Auth yêu cầu tên đăng nhập là địa chỉ email hợp lệ.",
+            )
+
     if payload.role and payload.role.value != emp["role"]:
         conn.execute("UPDATE employees SET role = ? WHERE employee_id = ?", (target_role, payload.employee_id))
 
     user_id = f"USR-{uuid.uuid4().hex[:8].upper()}"
-    pwd_hash = hash_password(payload.password)
-    conn.execute(
-        """
-        INSERT INTO users (user_id, username, password_hash, employee_id, is_active, must_change_password)
-        VALUES (?, ?, ?, ?, 1, ?)
-        """,
-        (user_id, username, pwd_hash, payload.employee_id, 1 if payload.must_change_password else 0),
-    )
+    if effective_mode == "legacy":
+        pwd_hash = hash_password(payload.password or "")
+        conn.execute(
+            """
+            INSERT INTO users (user_id, username, password_hash, employee_id, is_active, must_change_password, auth_status)
+            VALUES (?, ?, ?, ?, 1, ?, 'legacy')
+            """,
+            (user_id, username, pwd_hash, payload.employee_id, 1 if payload.must_change_password else 0),
+        )
+    else:
+        if not emp["email"]:
+            conn.execute("UPDATE employees SET email = ? WHERE employee_id = ?", (username, payload.employee_id))
+        conn.execute(
+            """
+            INSERT INTO users (user_id, username, password_hash, employee_id, is_active, must_change_password, auth_status)
+            VALUES (?, ?, NULL, ?, 1, 0, 'invitation_pending')
+            """,
+            (user_id, username, payload.employee_id),
+        )
+
     sync_user_role_mapping(conn, user_id, target_role, assigned_by_user_id=current_user.user_id)
     write_activity_log(
         conn,
@@ -1138,9 +1340,27 @@ def create_account(
         action="create_account",
         entity_type="user",
         entity_id=user_id,
-        after_obj={"username": username, "employee_id": payload.employee_id, "role": target_role},
+        after_obj={
+            "username": username,
+            "employee_id": payload.employee_id,
+            "role": target_role,
+            "auth_mode": effective_mode,
+        },
     )
     conn.commit()
+
+    invitation_result = None
+    final_auth_status = "legacy" if effective_mode == "legacy" else "invitation_pending"
+    if effective_mode == "supabase_invite":
+        invitation_result = send_account_invitation(
+            conn,
+            actor=current_user,
+            user_id=user_id,
+            is_resend=False,
+            raise_on_provider_error=False,
+        )
+        final_auth_status = invitation_result.get("auth_status", "invitation_pending")
+
     notify_account_created(
         conn,
         new_user_id=user_id,
@@ -1151,7 +1371,162 @@ def create_account(
         actor_user_id=current_user.user_id,
         actor_name=current_user.full_name,
     )
-    return {"status": "ok", "user_id": user_id, "username": username, "employee_id": payload.employee_id, "role": target_role}
+    return {
+        "status": "ok",
+        "user_id": user_id,
+        "username": username,
+        "employee_id": payload.employee_id,
+        "role": target_role,
+        "auth_mode": effective_mode,
+        "auth_status": final_auth_status,
+        "invitation": invitation_result,
+    }
+
+
+@router.get("/accounts/migration/dry-run")
+def get_account_migration_dry_run(
+    current_user: AuthenticatedUser = Depends(require_permissions("account.manage")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    """Admin-only dry-run audit for migrating legacy accounts to Supabase Auth (sends ZERO emails)."""
+    return build_migration_dry_run(conn)
+
+
+@router.post("/accounts/migration/invite")
+def invite_single_migration_account(
+    payload: MigrationSingleInviteRequest,
+    current_user: AuthenticatedUser = Depends(require_permissions("account.manage")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    """Admin-only single-account migration invitation (supports existing user_id or unlinked employee_id)."""
+    if payload.user_id:
+        res = send_account_invitation(
+            conn,
+            actor=current_user,
+            user_id=payload.user_id,
+            is_resend=False,
+            raise_on_provider_error=False,
+        )
+        return {"status": "ok" if res.get("sent") else "failed", **res}
+    if payload.employee_id:
+        res = create_account_for_employee_and_invite(
+            conn,
+            actor=current_user,
+            employee_id=payload.employee_id,
+            send_invite=True,
+            raise_on_provider_error=False,
+        )
+        return {"status": "ok", **res}
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Cần truyền user_id hoặc employee_id để gửi lời mời di chuyển tài khoản.",
+    )
+
+
+@router.post("/accounts/migration/bulk-invite")
+def bulk_invite_migration_accounts(
+    payload: MigrationBulkInviteRequest,
+    current_user: AuthenticatedUser = Depends(require_permissions("account.manage")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    """Admin-only controlled batch invitation (requires confirm=true to dispatch emails)."""
+    return execute_bulk_migration_invites(
+        conn,
+        actor=current_user,
+        user_ids=payload.user_ids,
+        confirm=payload.confirm,
+        max_batch_size=payload.max_batch_size,
+        delay_ms=payload.delay_ms,
+    )
+
+
+@router.post("/accounts/{user_id}/invite")
+def invite_account(
+    user_id: str,
+    current_user: AuthenticatedUser = Depends(require_permissions("account.manage", "account.manage.business")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    res = send_account_invitation(
+        conn,
+        actor=current_user,
+        user_id=user_id,
+        is_resend=False,
+        raise_on_provider_error=False,
+    )
+    return {"status": "ok" if res.get("sent") else "failed", **res}
+
+
+@router.post("/accounts/{user_id}/resend-invitation")
+def resend_invitation(
+    user_id: str,
+    current_user: AuthenticatedUser = Depends(require_permissions("account.manage", "account.manage.business")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    res = send_account_invitation(
+        conn,
+        actor=current_user,
+        user_id=user_id,
+        is_resend=True,
+        raise_on_provider_error=False,
+    )
+    return {"status": "ok" if res.get("sent") else "failed", **res}
+
+
+@router.post("/accounts/{user_id}/revoke-invitation")
+def revoke_invitation_endpoint(
+    user_id: str,
+    payload: AccountRevokeInvitationRequest = AccountRevokeInvitationRequest(),
+    current_user: AuthenticatedUser = Depends(require_permissions("account.manage", "account.manage.business")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    return revoke_account_invitation(
+        conn,
+        actor=current_user,
+        user_id=user_id,
+        delete_pending_auth_user=payload.delete_pending_auth_user,
+        reason=payload.reason,
+    )
+
+
+@router.get("/accounts/{user_id}/invitations")
+def get_account_invitations(
+    user_id: str,
+    current_user: AuthenticatedUser = Depends(require_permissions("account.manage", "account.manage.business")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    return list_account_invitations_history(conn, actor=current_user, user_id=user_id)
+
+
+@router.post("/accounts/{user_id}/link-auth-user")
+def link_auth_user_endpoint(
+    user_id: str,
+    payload: LinkExistingAuthUserRequest,
+    current_user: AuthenticatedUser = Depends(require_permissions("account.manage")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    return link_existing_auth_user(
+        conn,
+        actor=current_user,
+        user_id=user_id,
+        auth_user_id=payload.auth_user_id,
+        confirm_identity_verified=payload.confirm_identity_verified,
+    )
+
+
+@router.post("/accounts/{user_id}/change-email")
+def change_account_email_endpoint(
+    user_id: str,
+    payload: AccountChangeEmailRequest,
+    current_user: AuthenticatedUser = Depends(require_permissions("account.manage", "account.manage.business")),
+    conn: sqlite3.Connection = Depends(get_db_dependency),
+):
+    return change_account_email(
+        conn,
+        actor=current_user,
+        user_id=user_id,
+        new_email=payload.new_email,
+        sync_supabase_auth=payload.sync_supabase_auth,
+    )
 
 
 @router.patch("/accounts/{user_id}")
@@ -1167,7 +1542,9 @@ def update_account(
         lock_suffix = " FOR UPDATE" if is_postgres_connection(conn) else ""
         existing = conn.execute(
             f"""
-            SELECT u.user_id, u.username, u.employee_id, u.is_active, u.must_change_password, e.role, e.employment_status
+            SELECT u.user_id, u.username, u.employee_id, u.is_active, u.must_change_password,
+                   u.auth_user_id, u.auth_status, u.activated_at, u.legacy_login_disabled_at,
+                   e.role, e.employment_status
             FROM users u
             JOIN employees e ON e.employee_id = u.employee_id
             WHERE u.user_id = ?{lock_suffix}
@@ -1193,7 +1570,24 @@ def update_account(
                     detail="Nhân sự (HR) không được phép nâng quyền tài khoản lên Admin hoặc Executive.",
                 )
 
-        before_obj = dict(existing)
+        if payload.reset_password is not None and (
+            existing["auth_status"] == "active" or existing["legacy_login_disabled_at"] is not None
+        ):
+            conn.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tài khoản đã chuyển sang Supabase Auth — không đặt mật khẩu cục bộ. Hãy dùng luồng Quên mật khẩu (Password Recovery).",
+            )
+
+        before_obj = {
+            "user_id": existing["user_id"],
+            "username": existing["username"],
+            "employee_id": existing["employee_id"],
+            "is_active": existing["is_active"],
+            "must_change_password": existing["must_change_password"],
+            "auth_status": existing["auth_status"],
+            "role": existing["role"],
+        }
 
         # Protect last active Admin account (including self-lock) AND last active HR account atomically
         if existing["is_active"] == 1:
@@ -1217,9 +1611,17 @@ def update_account(
             )
             sync_user_role_mapping(conn, user_id, payload.role.value, assigned_by_user_id=current_user.user_id)
         if payload.is_active is not None:
+            if not payload.is_active:
+                next_auth_status = "disabled"
+            elif existing["activated_at"] is not None:
+                next_auth_status = "active"
+            elif existing["auth_user_id"] is not None:
+                next_auth_status = "invitation_pending"
+            else:
+                next_auth_status = "legacy"
             conn.execute(
-                "UPDATE users SET is_active = ? WHERE user_id = ?",
-                (1 if payload.is_active else 0, user_id),
+                "UPDATE users SET is_active = ?, auth_status = ? WHERE user_id = ?",
+                (1 if payload.is_active else 0, next_auth_status, user_id),
             )
         if payload.reset_password is not None:
             new_hash = hash_password(payload.reset_password)
@@ -1236,7 +1638,8 @@ def update_account(
 
         after_row = conn.execute(
             """
-            SELECT u.user_id, u.username, u.employee_id, u.is_active, u.must_change_password, e.role
+            SELECT u.user_id, u.username, u.employee_id, u.is_active, u.must_change_password,
+                   u.auth_user_id, u.auth_status, e.role
             FROM users u
             JOIN employees e ON e.employee_id = u.employee_id
             WHERE u.user_id = ?
@@ -1244,7 +1647,10 @@ def update_account(
             (user_id,),
         ).fetchone()
 
-        after_obj = dict(after_row)
+        after_dict = dict(after_row)
+        if after_dict.get("auth_user_id"):
+            after_dict["auth_user_id"] = str(after_dict["auth_user_id"])
+        after_obj = dict(after_dict)
         if payload.reset_password is not None:
             after_obj["password_reset"] = True  # Never log plaintext password!
 
@@ -1259,7 +1665,17 @@ def update_account(
             after_obj=after_obj,
         )
         conn.commit()
-        return {"status": "ok", "account": dict(after_row)}
+
+        # Sync Supabase Auth ban state cleanly outside DB transaction when linked
+        if payload.is_active is not None and existing["auth_user_id"]:
+            sb = get_supabase_auth_service()
+            if sb.is_admin_configured():
+                try:
+                    sb.set_user_banned(str(existing["auth_user_id"]), banned=not payload.is_active)
+                except Exception:
+                    pass
+
+        return {"status": "ok", "account": after_dict}
     except HTTPException:
         raise
     except Exception:

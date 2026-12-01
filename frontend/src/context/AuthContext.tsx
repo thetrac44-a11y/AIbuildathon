@@ -1,5 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiFetch, getStoredToken, setStoredToken } from '../lib/api';
+import { ApiError, apiFetch, getStoredToken, setStoredToken } from '../lib/api';
+import {
+  getSupabaseClient,
+  initSupabaseClientFromConfig,
+  PublicAuthConfig,
+} from '../lib/supabase';
 import { UserRole } from '../types/navigation';
 
 export interface AuthUser {
@@ -21,6 +26,11 @@ export interface AuthUser {
   email?: string | null;
   phone?: string | null;
   must_change_password: boolean;
+  auth_user_id?: string | null;
+  auth_status?: string;
+  auth_provider?: 'supabase' | 'legacy' | string;
+  invited_at?: string | null;
+  activated_at?: string | null;
   permissions?: string[];
   allowed_screens: string[];
 }
@@ -43,11 +53,13 @@ export const AVAILABLE_PERIODS = [
 interface AuthContextValue {
   user: AuthUser | null;
   isLoadingAuth: boolean;
+  authConfig: PublicAuthConfig | null;
   selectedPeriod: string;
   setSelectedPeriod: (period: string) => void;
   login: (username: string, password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
-  refreshProfile: () => Promise<void>;
+  refreshProfile: () => Promise<AuthUser | null>;
+  applyAuthenticatedUser: (user: AuthUser, accessToken?: string | null) => void;
   toasts: ToastMessage[];
   showToast: (text: string, type?: 'success' | 'error' | 'info') => void;
   dismissToast: (id: number) => void;
@@ -61,6 +73,7 @@ export const AuthProvider: React.FC<{
 }> = ({ initialTestUser, children }) => {
   const [user, setUser] = useState<AuthUser | null>(initialTestUser ?? null);
   const [isLoadingAuth, setIsLoadingAuth] = useState<boolean>(initialTestUser === undefined);
+  const [authConfig, setAuthConfig] = useState<PublicAuthConfig | null>(null);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('2026-10');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -79,19 +92,42 @@ export const AuthProvider: React.FC<{
     []
   );
 
-  const refreshProfile = useCallback(async () => {
-    const token = getStoredToken();
+  const applyAuthenticatedUser = useCallback((nextUser: AuthUser, accessToken?: string | null) => {
+    if (accessToken) {
+      setStoredToken(accessToken);
+    }
+    setUser(nextUser);
+    setIsLoadingAuth(false);
+  }, []);
+
+  const refreshProfile = useCallback(async (): Promise<AuthUser | null> => {
+    let token = getStoredToken();
+    const sb = getSupabaseClient();
+    if (!token && sb) {
+      try {
+        const { data } = await sb.auth.getSession();
+        if (data?.session?.access_token) {
+          token = data.session.access_token;
+          setStoredToken(token);
+        }
+      } catch {
+        // Ignore session read error
+      }
+    }
+
     if (!token) {
       setUser(null);
       setIsLoadingAuth(false);
-      return;
+      return null;
     }
     try {
       const me = await apiFetch<AuthUser>('/auth/me');
       setUser(me);
+      return me;
     } catch {
       setStoredToken(null);
       setUser(null);
+      return null;
     } finally {
       setIsLoadingAuth(false);
     }
@@ -102,21 +138,80 @@ export const AuthProvider: React.FC<{
       setIsLoadingAuth(false);
       return;
     }
-    refreshProfile();
+    let active = true;
+    (async () => {
+      try {
+        const cfg = await apiFetch<PublicAuthConfig>('/auth/config');
+        if (active) {
+          setAuthConfig(cfg);
+          initSupabaseClientFromConfig(cfg);
+        }
+      } catch {
+        // Public config fetch is optional for legacy tests
+      }
+      if (active) {
+        await refreshProfile();
+      }
+    })();
+
+    const sb = getSupabaseClient();
+    const subscription = sb?.auth.onAuthStateChange((event, session) => {
+      if (event === 'TOKEN_REFRESHED' && session?.access_token) {
+        setStoredToken(session.access_token);
+      } else if (event === 'SIGNED_OUT') {
+        setStoredToken(null);
+      }
+    })?.data?.subscription;
+
+    return () => {
+      active = false;
+      subscription?.unsubscribe();
+    };
   }, [initialTestUser, refreshProfile]);
 
   const login = useCallback(
     async (username: string, password: string): Promise<AuthUser> => {
+      const normalizedEmail = username.trim().toLowerCase();
+      const sb = getSupabaseClient() || initSupabaseClientFromConfig(authConfig);
+      const isSupabaseOnly = authConfig?.auth_migration_mode === 'supabase_only';
+
+      if (sb) {
+        const { data, error } = await sb.auth.signInWithPassword({
+          email: normalizedEmail,
+          password,
+        });
+
+        if (!error && data?.session?.access_token) {
+          setStoredToken(data.session.access_token);
+          try {
+            const me = await apiFetch<AuthUser>('/auth/me');
+            setUser(me);
+            showToast(`Xin chào ${me.full_name} (${me.role.toUpperCase()})`, 'success');
+            return me;
+          } catch (meErr) {
+            await sb.auth.signOut().catch(() => {});
+            setStoredToken(null);
+            setUser(null);
+            throw meErr;
+          }
+        }
+
+        if (isSupabaseOnly) {
+          throw new ApiError('Email hoặc mật khẩu không chính xác.', 401);
+        }
+        // In hybrid mode, fall back cleanly to legacy backend /auth/login for not-yet-migrated accounts
+      }
+
       const res = await apiFetch<{ access_token: string; user: AuthUser }>('/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username: normalizedEmail, password }),
       });
       setStoredToken(res.access_token);
       setUser(res.user);
       showToast(`Xin chào ${res.user.full_name} (${res.user.role.toUpperCase()})`, 'success');
       return res.user;
     },
-    [showToast]
+    [authConfig, showToast]
   );
 
   const logout = useCallback(async () => {
@@ -125,6 +220,10 @@ export const AuthProvider: React.FC<{
     } catch {
       // Clear local session even if server logout fails
     } finally {
+      const sb = getSupabaseClient();
+      if (sb) {
+        await sb.auth.signOut().catch(() => {});
+      }
       setStoredToken(null);
       setUser(null);
       showToast('Đã đăng xuất an toàn.', 'info');
@@ -136,11 +235,13 @@ export const AuthProvider: React.FC<{
       value={{
         user,
         isLoadingAuth,
+        authConfig,
         selectedPeriod,
         setSelectedPeriod,
         login,
         logout,
         refreshProfile,
+        applyAuthenticatedUser,
         toasts,
         showToast,
         dismissToast,

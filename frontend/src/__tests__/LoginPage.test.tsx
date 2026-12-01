@@ -32,8 +32,10 @@ describe('Enterprise SaaS LoginPage Redesign', () => {
     expect(screen.getAllByText('Phát hiện bất thường').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('AI phân tích dữ liệu').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Báo cáo tự động').length).toBeGreaterThanOrEqual(1);
-    // Forgot password must NOT appear when backend has no reset flow
-    expect(screen.queryByText(/Quên mật khẩu/i)).not.toBeInTheDocument();
+    // Forgot password link now routes to real Supabase Auth password recovery flow (/forgot-password)
+    const forgotLink = screen.getByRole('link', { name: /Quên mật khẩu/i });
+    expect(forgotLink).toBeInTheDocument();
+    expect(forgotLink).toHaveAttribute('href', '/forgot-password');
   });
 
   it('validates required fields and email format in Vietnamese', async () => {

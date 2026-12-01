@@ -37,11 +37,17 @@ def _extract_numbers_from_text(text: str) -> List[str]:
     # Strip safe identifier/label codes that contain digits but are NOT quantitative facts:
     # - Employee codes: NV007, NV052
     # - Rule codes: R1..R8
+    # - Document codes: HR-POL-001, HR-ATT-001, HR-LEA-001, HR-ALR-001, HR-OT-001, HR-BUNDLE-001
     # - Citation tags: DOC-1..DOC-99
     # - Request/Anomaly IDs prefixed with #: #12
     # - Version labels: v1.0, v1.4, v2.0
     # - Markdown bullet numbering at line starts: "1. ", "2. ", "3. "
-    cleaned = re.sub(r"\b(?:NV\d+|USR\d+|R[1-8]|DOC-\d+|v\d+(?:\.\d+)*)\b", " ", text, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"\b(?:NV\d+|USR\d+|R[1-8]|DOC-\d+|HR-[A-Z]+-\d+(?:-[a-z0-9-]+)?|v\d+(?:\.\d+)*)\b",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
     cleaned = re.sub(r"#\d+\b", " ", cleaned)
     cleaned = re.sub(r"(?m)^\s*\d{1,2}\.\s+", " ", cleaned)
     # Strip ISO/VN timestamps HH:MM(:SS) by splitting into component numbers only if needed -> actually extract all numbers from dates/times too
@@ -122,7 +128,21 @@ def collect_allowed_numbers(
             allowed.add(_normalize_num_token(tok))
             allowed.add(tok)
             rag_fact_count += 1
-        for meta_key in ("page_number", "chunk_index", "version_label", "effective_from", "effective_to"):
+        for meta_key in (
+            "page_number",
+            "chunk_index",
+            "version_label",
+            "document_version",
+            "document_code",
+            "article",
+            "article_number",
+            "article_ref",
+            "rule_code",
+            "section_title",
+            "chunk_title",
+            "effective_from",
+            "effective_to",
+        ):
             mv = ch.get(meta_key)
             if isinstance(mv, (int, float)):
                 _add_numeric_variants(allowed, mv)
