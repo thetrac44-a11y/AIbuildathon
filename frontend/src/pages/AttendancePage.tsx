@@ -6,12 +6,12 @@ import { apiFetch, ApiError } from '../lib/api';
 import { formatPeriodLabel } from '../utils/periods';
 import { AttendanceReviewTabs } from '../components/attendance/AttendanceReviewTabs';
 import {
-  AttendanceEvidenceItem,
+  type AttendanceEvidenceItem,
   EvidenceStatusBadge,
   EvidenceViewerSection,
 } from '../components/attendance/EvidenceDetailModal';
 import { FilterBar } from '../components/ui/FilterBar';
-import { DataTable, ColumnDef } from '../components/ui/DataTable';
+import { DataTable, type ColumnDef } from '../components/ui/DataTable';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
@@ -489,3 +489,5 @@ export const AttendancePage: React.FC = () => {
     </div>
   );
 };
+
+export default AttendancePage;

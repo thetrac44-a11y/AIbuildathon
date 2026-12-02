@@ -10,7 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch, ApiError } from '../../lib/api';
-import { StatusBadge, BadgeVariant } from '../ui/StatusBadge';
+import { StatusBadge, type BadgeVariant } from '../ui/StatusBadge';
 
 export interface AttendanceEvidenceItem {
   evidence_id: number;
