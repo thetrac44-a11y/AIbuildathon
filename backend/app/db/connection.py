@@ -312,6 +312,8 @@ def init_db(db_path: Optional[Path | str] = None) -> Path:
     conn = get_connection(path, readonly=False)
     try:
         conn.executescript(schema_sql)
+        from app.db.timesheets import install_timesheets
+        install_timesheets(conn)
         conn.commit()
     finally:
         conn.close()

@@ -124,6 +124,7 @@ class RouteErrorBoundary extends Component<
 }
 
 const DashboardPage = lazyWithRetry(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })), 'DashboardPage');
+const TimesheetsPage = lazyWithRetry(() => import('./pages/TimesheetsPage').then(m => ({default: m.TimesheetsPage})), 'TimesheetsPage');
 const AttendancePage = lazyWithRetry(() => import('./pages/AttendancePage').then((m) => ({ default: m.AttendancePage })), 'AttendancePage');
 const AttendanceReviewAuditPage = lazyWithRetry(
   () => import('./pages/AttendanceReviewAuditPage').then((m) => ({ default: m.AttendanceReviewAuditPage })),
@@ -215,6 +216,7 @@ export const AppRoutes: React.FC = () => {
         <Suspense fallback={<LoadingSkeleton rows={5} />}>
           <Routes>
           <Route path="/" element={<Navigate to={defaultHome} replace />} />
+          <Route path="/timesheets" element={<TimesheetsPage />} />
           <Route path="/login" element={<Navigate to={defaultHome} replace />} />
           <Route
             path="/dashboard"

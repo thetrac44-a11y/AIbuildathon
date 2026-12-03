@@ -178,7 +178,7 @@ export const AuthProvider: React.FC<{
   const login = useCallback(
     async (username: string, password: string): Promise<AuthUser> => {
       const normalizedEmail = username.trim().toLowerCase();
-      const sb = getSupabaseClient() || initSupabaseClientFromConfig(authConfig);
+      const sb = authConfig?.supabase_auth_enabled ? initSupabaseClientFromConfig(authConfig) : null;
       const isSupabaseOnly = authConfig?.auth_migration_mode === 'supabase_only';
 
       if (sb) {

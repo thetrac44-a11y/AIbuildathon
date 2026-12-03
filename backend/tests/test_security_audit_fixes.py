@@ -338,9 +338,9 @@ def test_audit_biz03_ai_daily_no_hallucination_late_count_and_sql_guard_revoked_
             """
             SELECT COUNT(DISTINCT employee_id)
             FROM v_attendance_daily
-            WHERE department_id = 'DEPT_SALES' AND period = '2026-10' AND is_late = 1
+                WHERE department_id = 'DEPT_SALES' AND period = '2026-10' AND is_late = 1
             """
-        ).fetchone()[0]
+            ).fetchone()[0]
     finally:
         conn.close()
 
@@ -354,7 +354,7 @@ def test_audit_biz03_ai_daily_no_hallucination_late_count_and_sql_guard_revoked_
     res_mgr = client.post(
         "/api/assistant/ask",
         headers=mgr,
-        json={"question": "Tháng này phòng tôi có bao nhiêu người đi muộn?"},
+        json={"question": "Tháng 10/2026 phòng tôi có bao nhiêu người đi muộn?"},
     )
     assert res_mgr.status_code == 200
     d_mgr = res_mgr.json()

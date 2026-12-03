@@ -1,0 +1,4 @@
+# Install after requirements.txt and requirements-face.txt in the backend venv.
+# Remove the CPU distribution first: uv pip uninstall --python .audit-venv/Scripts/python.exe onnxruntime
+# ONNX Runtime 1.32 PyPI GPU wheels target CUDA 13 / cuDNN 9.
+onnxruntime-gpu[cuda,cudnn]==1.32.0

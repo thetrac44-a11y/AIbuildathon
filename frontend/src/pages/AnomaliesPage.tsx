@@ -736,7 +736,8 @@ export const AnomaliesPage: React.FC = () => {
                     <tbody>
                       {linkedAttendance.slice(0, 5).map((att) => (
                         <tr key={att.id} className="border-b border-brand-border/50 last:border-0">
-                          <td className="py-1.5 pr-3 font-mono font-medium">{att.work_date}</td>
+                          <td className="py-1.5 pr-3 font-mono font-medium">{user?.role === 'hr' ?
+                            <button className="text-brand-blue underline" onClick={() => navigate('/timesheets?'+new URLSearchParams({period:att.work_date.slice(0,7),employee:att.employee_id,day:att.work_date}))}>{att.work_date} · Đối chiếu</button> : att.work_date}</td>
                           <td className="py-1.5 pr-3 font-mono">{att.check_in ? att.check_in.slice(11) : '—'}</td>
                           <td className="py-1.5 pr-3 font-mono">{att.check_out ? att.check_out.slice(11) : '—'}</td>
                           <td className="py-1.5 pr-3 font-semibold">{att.work_hours}h</td>

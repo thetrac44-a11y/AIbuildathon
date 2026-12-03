@@ -36,6 +36,7 @@ function makeUser(role: UserRole): AuthUser {
 describe('BUG-01 to BUG-10 Frontend Regression Suite', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it('BUG-01 & BUG-09: AnomaliesPage syncs selectedPeriod by default and handles 404 direct URL cleanly', async () => {
@@ -156,6 +157,8 @@ describe('BUG-01 to BUG-10 Frontend Regression Suite', () => {
   });
 
   it('BUG-03 & BUG-06: Dashboard separates anomaly & pending leave KPIs and flags missing punch on Employee calendar', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-09-15T12:00:00+07:00'));
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({

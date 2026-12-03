@@ -359,6 +359,8 @@ def _ensure_sqlite_rbac_schema(conn: Any) -> Dict[str, Any]:
     changes.extend(ev_changes.get("changes", []))
     hl_changes = ensure_hourly_leave_schema(conn)
     changes.extend(hl_changes.get("changes", []))
+    from app.db.timesheets import install_timesheets
+    install_timesheets(conn)
     return {"engine": "sqlite", "changes": changes}
 
 
@@ -781,6 +783,8 @@ def _ensure_postgres_rbac_schema(conn: Any) -> Dict[str, Any]:
     changes.extend(ev_pg.get("changes", []))
     hl_pg = ensure_hourly_leave_schema(conn)
     changes.extend(hl_pg.get("changes", []))
+    from app.db.timesheets import install_timesheets
+    install_timesheets(conn)
     changes.append(
         "ensured requires_executive_approval, query_audit_log extensions, system_settings (RLS), revoked_tokens (RLS), ai_conversations/ai_messages (RLS), notifications (indexes + owner-only RLS), face/kiosk device sessions & nullable kiosk_user_id, hourly leave schema & views on PostgreSQL"
     )
@@ -1264,6 +1268,19 @@ def ensure_face_kiosk_schema(conn: Any) -> Dict[str, Any]:
             if col not in kd_cols:
                 conn.execute(stmt)
                 changes.append(f"added kiosk_devices.{col}")
+
+    # The earlier YuNet/SFace prototype used the same table names with a
+    # different embedding format. Preserve those encrypted records and logs;
+    # they cannot be interpreted as the 512-dimensional InsightFace profiles.
+    for table, required_column, archive in (
+        ('face_profiles', 'embedding_ciphertext', 'face_profiles_legacy_yunet'),
+        ('face_scan_logs', 'created_at', 'face_scan_logs_legacy_yunet'),
+    ):
+        if _sqlite_table_exists(conn, table) and required_column not in _sqlite_column_names(conn, table):
+            if _sqlite_table_exists(conn, archive):
+                raise RuntimeError(f'Cannot archive legacy {table}: {archive} already exists')
+            conn.execute(f'ALTER TABLE {table} RENAME TO {archive}')
+            changes.append(f'archived legacy {table} as {archive}')
 
     sqlite_ddls = [
         """
@@ -2242,10 +2259,12 @@ def ensure_hourly_leave_schema(conn: Any) -> Dict[str, Any]:
             ("start_time", "ALTER TABLE leave_requests ADD COLUMN start_time TEXT NULL"),
             ("end_time", "ALTER TABLE leave_requests ADD COLUMN end_time TEXT NULL"),
             ("leave_hours", "ALTER TABLE leave_requests ADD COLUMN leave_hours REAL NULL"),
-            ("updated_at", "ALTER TABLE leave_requests ADD COLUMN updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))"),
+            ("updated_at", "ALTER TABLE leave_requests ADD COLUMN updated_at TEXT NULL"),
         ]:
             if col not in lr_cols:
                 conn.execute(stmt)
+                if col == "updated_at":
+                    conn.execute("UPDATE leave_requests SET updated_at = strftime('%Y-%m-%d %H:%M:%S', 'now') WHERE updated_at IS NULL")
                 changes.append(f"added leave_requests.{col}")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_leave_requests_emp_unit_status_dates ON leave_requests(employee_id, leave_unit, status, from_date, to_date)"

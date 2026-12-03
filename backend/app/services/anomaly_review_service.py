@@ -697,6 +697,9 @@ def resolve_linked_attendance_and_evidence_for_anomaly(
 
     evidence_items: List[Dict[str, Any]] = []
     for rec in att_records:
+        raw = conn.execute("SELECT check_in,check_out,source,status FROM attendance WHERE id=?", (rec['id'],)).fetchone()
+        if raw:
+            rec.update(dict(raw))
         evs = list_evidence_for_attendance(
             conn,
             attendance_id=int(rec["id"]),

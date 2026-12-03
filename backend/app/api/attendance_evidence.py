@@ -69,7 +69,11 @@ def _assert_attendance_access(conn: Any, current_user: AuthenticatedUser, record
         record_employee_id=row["employee_id"],
         record_department_id=row["department_id"],
     )
-    return dict(row)
+    result = dict(row)
+    raw = conn.execute("SELECT check_in,check_out,source,status FROM attendance WHERE id=?", (record_id,)).fetchone()
+    if raw:
+        result.update(dict(raw))
+    return result
 
 
 # =============================================================================

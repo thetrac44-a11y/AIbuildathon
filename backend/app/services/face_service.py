@@ -400,13 +400,20 @@ class InsightFaceEngine:
                 return False
 
             try:
+                if self.provider == "CUDAExecutionProvider":
+                    import onnxruntime as ort
+
+                    ort.preload_dlls(directory="")
                 app_inst = FaceAnalysis(
                     name=self.model_name,
                     root=str(self.model_root),
                     allowed_modules=["detection", "recognition", "landmark_2d_106"],
                     providers=[self.provider],
                 )
-                app_inst.prepare(ctx_id=-1, det_size=(640, 640))
+                app_inst.prepare(
+                    ctx_id=0 if self.provider == "CUDAExecutionProvider" else -1,
+                    det_size=(640, 640),
+                )
                 for mod_name in ("detection", "recognition"):
                     mod = app_inst.models.get(mod_name)
                     if mod is None:

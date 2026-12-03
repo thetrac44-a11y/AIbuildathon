@@ -142,6 +142,11 @@ export const SITEMAP_SCREENS: NavItem[] = [
     syncPeriodFilter: false,
   },
 
+  {
+    id: 'timesheets', code: '22', title: 'Xác nhận công tháng', path: '/timesheets',
+    group: 'Không gian làm việc', iconName: 'FileSpreadsheet',
+    allowedRoles: ['employee', 'manager', 'hr', 'executive'], syncPeriodFilter: true,
+  },
   // --- Workspace (Employee / Manager / HR / Executive) ---
   {
     id: 'dashboard',

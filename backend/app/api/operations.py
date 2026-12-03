@@ -153,7 +153,9 @@ def list_attendance(
         SELECT
             id, employee_id, full_name, department_id, department_name,
             work_date, period, check_in, check_out, work_hours, late_minutes,
-            is_late, status, source, is_weekend, is_holiday
+            is_late, status, source, is_weekend, is_holiday,
+            EXISTS(SELECT 1 FROM v_unexcused_absences u WHERE u.employee_id=v_attendance_daily.employee_id
+                   AND u.work_date=v_attendance_daily.work_date) AS unexcused
         FROM v_attendance_daily
         WHERE {where_str}
         ORDER BY work_date DESC, employee_id ASC
@@ -889,6 +891,15 @@ def review_leave_request(
                         )
                 cur_d += datetime.timedelta(days=1)
 
+        if payload.decision == "approved":
+            from app.services.daily_review import flag
+            punches = conn.execute("""SELECT work_date,check_in,check_out FROM attendance
+                WHERE employee_id=? AND work_date BETWEEN ? AND ? AND (check_in IS NOT NULL OR check_out IS NOT NULL)""",
+                (row["employee_id"],row["from_date"],row["to_date"])).fetchall()
+            for punch in punches:
+                if row_leave_unit=="full_day" or any(str(row["start_time"])[:5]<str(t)[11:16]<str(row["end_time"])[:5]
+                                                       for t in (punch["check_in"],punch["check_out"]) if t):
+                    flag(conn,row["employee_id"],punch["work_date"],"leave","Có lượt chấm trong thời gian nghỉ đã duyệt")
         log_action = "approve" if payload.decision == "approved" else "reject"
         if current_user.role == RoleEnum.hr and row["department_id"] != current_user.department_id:
             log_action = "override" if payload.decision == "approved" else "reject"

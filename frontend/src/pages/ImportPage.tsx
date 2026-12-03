@@ -106,7 +106,8 @@ interface ConfirmResult {
   errors: number;
   rejected_total: number;
   allow_future_dates: boolean;
-  duplicate_decisions?: Record<string, DuplicateAction>;
+  pending_corrections?: number;
+  duplicate_decisions?: Record<string, DuplicateAction | 'pending_approval'>;
   updated_records?: UpdatedRecordAudit[];
   anomaly_scan?: {
     periods: string[];
@@ -477,7 +478,7 @@ export const ImportPage: React.FC = () => {
   const buildDuplicateColumns = (
     target: PreviewResponse | null = preview,
     interactive = true,
-    appliedDecisions?: Record<string, DuplicateAction>
+    appliedDecisions?: Record<string, DuplicateAction | 'pending_approval'>
   ): ColumnDef<DuplicateRowItem>[] => {
     if (!target) return [];
 
@@ -492,7 +493,7 @@ export const ImportPage: React.FC = () => {
         }
         return (
           <StatusBadge
-            label={applied === 'update_from_excel' ? 'Đã cập nhật bằng Excel' : 'Đã giữ dữ liệu hiện tại'}
+            label={applied === 'pending_approval' ? 'Đã gửi HR duyệt' : applied === 'update_from_excel' ? 'Đã cập nhật bằng Excel' : 'Đã giữ dữ liệu hiện tại'}
             variant={applied === 'update_from_excel' ? 'medium' : 'dismissed'}
           />
         );
@@ -550,7 +551,7 @@ export const ImportPage: React.FC = () => {
               onChange={() => setRowDuplicateDecision(r.row_number, 'update_from_excel')}
               className="accent-brand-blue"
             />
-            <span>Cập nhật bằng Excel</span>
+            <span>{target.data_type==='attendance'?'Gửi điều chỉnh cho HR khác duyệt':'Cập nhật bằng Excel'}</span>
           </label>
         </div>
       );
@@ -914,7 +915,7 @@ export const ImportPage: React.FC = () => {
                 {lastResult.inserted + lastResult.updated} dòng
               </p>
               <p className="text-[10px] text-slate-500">
-                {lastResult.inserted} thêm mới · {lastResult.updated} cập nhật
+                {lastResult.inserted} thêm mới · {lastResult.updated} cập nhật · {lastResult.pending_corrections||0} chờ HR duyệt
               </p>
             </div>
             <div className="rounded-lg bg-white border border-amber-200 p-2.5">

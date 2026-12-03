@@ -1,4 +1,7 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
+from app.api.timesheets import router as timesheets_router
+from app.services.attendance_worker import monitor_days
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
@@ -23,7 +26,14 @@ def create_app() -> FastAPI:
     async def lifespan(_app: FastAPI):
         if settings.face_auto_load_on_startup:
             initialize_face_engine()
-        yield
+        task = asyncio.create_task(monitor_days()) if not _app.dependency_overrides else None
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
     application = FastAPI(
         title=settings.app_name,
@@ -50,6 +60,7 @@ def create_app() -> FastAPI:
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 
+    application.include_router(timesheets_router)
     application.include_router(api_router)
     application.include_router(auth_router)
     application.include_router(admin_router)

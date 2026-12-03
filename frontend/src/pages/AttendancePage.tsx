@@ -43,6 +43,7 @@ interface AttendanceRow {
   work_hours: number;
   late_minutes: number;
   is_late: number;
+  unexcused?: boolean | number;
   status: string;
   source: string;
   evidence_status?: 'available' | 'none' | 'failed' | 'expired' | string;
@@ -77,6 +78,7 @@ interface AttendanceResponse {
 function renderAttendanceBadge(row: AttendanceRow) {
   if (row.status === 'on_leave') return <StatusBadge label="Nghỉ phép" variant="info" />;
   if (row.status === 'holiday') return <StatusBadge label="Ngày lễ" variant="dismissed" />;
+  if (row.unexcused) return <StatusBadge label="Nghỉ không phép" variant="high" />;
   if (row.status === 'absent') return <StatusBadge label="Vắng" variant="high" />;
   if (row.status === 'present' && (!row.check_in || !row.check_out)) {
     return <StatusBadge label="Thiếu chấm công" variant="medium" />;
@@ -359,6 +361,7 @@ export const AttendancePage: React.FC = () => {
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
                   Chi tiết ngày công {selectedRow.work_date}
+                  {user?.role === 'hr' && <Link className="ml-2 text-brand-blue underline" to={'/timesheets?'+new URLSearchParams({period:selectedRow.work_date.slice(0,7),employee:selectedRow.employee_id,day:selectedRow.work_date})}>Đối chiếu ngày công</Link>}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {selectedRow.employee_id} · {selectedRow.full_name} ({selectedRow.department_name})
@@ -389,13 +392,13 @@ export const AttendancePage: React.FC = () => {
                 <div className="rounded-control border border-brand-border bg-slate-50/70 p-3">
                   <span className="text-[11px] text-slate-500 block">Giờ vào gốc (Check-in)</span>
                   <span className="mt-1 block font-mono text-sm font-semibold text-slate-900">
-                    {selectedRow.check_in ? selectedRow.check_in.slice(11, 19) : 'Chưa ghi nhận'}
+                    {detailLoading ? 'Đang tải…' : detailData?.attendance.check_in?.slice(11, 19) || 'Chưa ghi nhận'}
                   </span>
                 </div>
                 <div className="rounded-control border border-brand-border bg-slate-50/70 p-3">
                   <span className="text-[11px] text-slate-500 block">Giờ ra gốc (Check-out)</span>
                   <span className="mt-1 block font-mono text-sm font-semibold text-slate-900">
-                    {selectedRow.check_out ? selectedRow.check_out.slice(11, 19) : 'Chưa ghi nhận'}
+                    {detailLoading ? 'Đang tải…' : detailData?.attendance.check_out?.slice(11, 19) || 'Chưa ghi nhận'}
                   </span>
                 </div>
                 <div className="rounded-control border border-brand-border bg-slate-50/70 p-3">

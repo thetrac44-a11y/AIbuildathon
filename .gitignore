@@ -39,6 +39,9 @@ yarn-error.log*
 # Media recordings & large ML model binaries/caches
 *.mp4
 *.onnx
+.runtime/
+.audit-venv/
+.audit-frontend/
 experiments/face_webcam_demo/models/
 experiments/face_webcam_demo/data/
 experiments/insightface_test/.cache/

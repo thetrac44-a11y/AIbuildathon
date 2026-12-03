@@ -912,6 +912,7 @@ def confirm_staged_import(
     inserted = 0
     updated = 0
     skipped = 0
+    pending_corrections = 0
     rejected_future = 0
     affected_periods: set[str] = set()
     affected_attendance_employees: set[str] = set()
@@ -1113,58 +1114,19 @@ def confirm_staged_import(
                         "Giao dịch đã được hủy (rollback) để tránh ghi đè ngoài ý muốn; vui lòng tải lại xem trước."
                     )
 
-                before_snapshot = {
-                    "employee_id": live["employee_id"],
-                    "work_date": live["work_date"],
-                    "check_in": live["check_in"],
-                    "check_out": live["check_out"],
-                    "status": live["status"],
-                    "source": live["source"],
-                }
-                # Update permitted attendance fields only (in-place by PK/key — never inserts a duplicate row)
-                conn.execute(
-                    """
-                    UPDATE attendance
-                    SET check_in = ?, check_out = ?, status = ?, source = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        row["check_in"],
-                        row["check_out"],
-                        row["status"],
-                        row["source"],
-                        live["id"],
-                    ),
-                )
-                after_snapshot = {
-                    "employee_id": row["employee_id"],
-                    "work_date": row["work_date"],
-                    "check_in": row["check_in"],
-                    "check_out": row["check_out"],
-                    "status": row["status"],
-                    "source": row["source"],
-                }
-                write_activity_log(
-                    conn,
-                    actor_user_id=actor_user_id,
-                    action="import_update_attendance",
-                    entity_type="attendance",
-                    entity_id=f"{row['employee_id']}:{row['work_date']}",
-                    before_obj=before_snapshot,
-                    after_obj={**after_snapshot, "batch_id": batch_id, "row_number": row["row_number"]},
-                )
-                updated_records.append(
-                    {
-                        "row_number": row["row_number"],
-                        "employee_id": row["employee_id"],
-                        "work_date": row["work_date"],
-                        "before": before_snapshot,
-                        "after": after_snapshot,
-                        "updated_by": actor_user_id,
-                        "updated_at": action_timestamp,
-                    }
-                )
-                updated += 1
+                from app.services import sheet_service as sheets
+                if row["status"]!="present" or not row["check_in"] or not row["check_out"]:
+                    raise ImportConflictError("Điều chỉnh bằng tệp cần đủ giờ vào/ra và trạng thái đi làm.")
+                emp,day=row["employee_id"],row["work_date"]
+                change_id=f"import:{batch_id}:{dup['row_number']}"
+                reason=f"Điều chỉnh từ phiên nhập {batch_id}, dòng {dup['row_number']}"
+                effective=conn.execute("SELECT check_in,check_out FROM v_attendance_daily WHERE id=?",(live["id"],)).fetchone()
+                conn.execute("INSERT INTO punch_changes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (change_id,emp,day,effective[0],effective[1],row["check_in"],row["check_out"],
+                     reason,actor_user_id,None,"pending",sheets.now(),sheets.version(conn,emp,day)))
+                sheets.notice(conn,emp,day[:7],"Điều chỉnh từ tệp chờ duyệt",f"{emp} · {day}",change_id,hr=True)
+                applied_decisions[str(dup["row_number"])]="pending_approval"
+                pending_corrections+=1
                 affected_periods.add(row["work_date"][:7])
                 affected_attendance_employees.add(row["employee_id"])
 
@@ -1265,6 +1227,7 @@ def confirm_staged_import(
             "rejected_total": rejected_future + len(batch["error_rows"]),
             "allow_future_dates": allow_future_dates,
             "confirmed_at": action_timestamp,
+            "pending_corrections": pending_corrections,
             "updated_records": updated_records,
             "anomaly_scan": anomaly_scan_summary,
         }

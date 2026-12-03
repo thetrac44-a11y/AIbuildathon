@@ -1,0 +1,4 @@
+# Optional CPU inference dependencies for the standalone FaceFlow kiosk.
+# Install in the SAME environment as requirements.txt.
+opencv-python-headless>=4.10.0,<5
+insightface>=0.7.3

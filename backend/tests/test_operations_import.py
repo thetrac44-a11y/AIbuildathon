@@ -540,63 +540,26 @@ def test_import_per_row_duplicate_decisions_audit_log_concurrency_and_rbac(test_
     assert conf.status_code == 200, conf.text
     c = conf.json()
     assert c["inserted"] == 1
-    assert c["updated"] == 1
-    assert c["skipped"] == 2
-    assert c["errors"] == 1
-    assert len(c["updated_records"]) == 1
-    assert c["updated_records"][0]["employee_id"] == r_update["employee_id"]
-    assert c["updated_records"][0]["work_date"] == r_update["work_date"]
-    assert c["updated_records"][0]["before"]["check_in"] == r_update["check_in"]
-    assert c["updated_records"][0]["after"]["check_in"] == f"{r_update['work_date']} 08:12:00"
-    # Auto anomaly scan must cover BOTH 2026-10 (updated row) and 2026-11 (inserted row)!
-    assert set(c["anomaly_scan"]["periods"]) == {"2026-10", "2026-11"}
-
-    # Verify DB integrity: no duplicate key created, kept row untouched, updated row updated in-place, before/after logged
+    assert c["updated"] == 0
+    assert c["skipped"] == 2 and c["errors"] == 1
+    assert c["pending_corrections"] == 1 and not c["updated_records"]
     conn = get_connection(db_file)
     try:
-        # Row 4 (keep_existing) MUST remain untouched
-        keep_live = conn.execute(
-            "SELECT check_in, check_out FROM attendance WHERE employee_id = ? AND work_date = ?",
-            (r_keep["employee_id"], r_keep["work_date"]),
-        ).fetchone()
-        assert keep_live["check_in"] == r_keep["check_in"]
-        assert keep_live["check_out"] == r_keep["check_out"]
-
-        # Row 5 (update_from_excel) updated in-place with count == 1 (no duplicate key)
-        upd_rows = conn.execute(
-            "SELECT check_in, check_out, source FROM attendance WHERE employee_id = ? AND work_date = ?",
-            (r_update["employee_id"], r_update["work_date"]),
-        ).fetchall()
-        assert len(upd_rows) == 1
-        assert upd_rows[0]["check_in"] == f"{r_update['work_date']} 08:12:00"
-        assert upd_rows[0]["check_out"] == f"{r_update['work_date']} 17:40:00"
-        assert upd_rows[0]["source"] == "import_per_row"
-
-        # Before/after audit log written in activity_logs
-        audit = conn.execute(
-            """
-            SELECT actor_user_id, action, entity_type, entity_id, before_json, after_json
-            FROM activity_logs
-            WHERE action = 'import_update_attendance' AND entity_id = ?
-            ORDER BY id DESC LIMIT 1
-            """,
-            (f"{r_update['employee_id']}:{r_update['work_date']}",),
-        ).fetchone()
-        assert audit is not None
-        assert audit["actor_user_id"] == "USR002"
-        before_obj = json.loads(audit["before_json"])
-        after_obj = json.loads(audit["after_json"])
-        assert before_obj["check_in"] == r_update["check_in"]
-        assert after_obj["check_in"] == f"{r_update['work_date']} 08:12:00"
-        assert after_obj["batch_id"] == batch_id
+        for original in (r_keep,r_update):
+            live = conn.execute("SELECT check_in,check_out FROM attendance WHERE employee_id=? AND work_date=?",
+                                (original["employee_id"],original["work_date"])).fetchone()
+            assert live["check_in"] == original["check_in"]
+            assert live["check_out"] == original["check_out"]
+        request=conn.execute("SELECT * FROM punch_changes WHERE change_id=?", (f"import:{batch_id}:5",)).fetchone()
+        assert request["state"] == "pending" and request["actor"] == "USR002"
+        assert request["new_in"] == f"{r_update['work_date']} 08:12:00"
+        assert request["original_in"] == r_update["check_in"]
     finally:
         conn.close()
-
-    # History detail preserves duplicate_decisions and updated_records
     hist = client.get(f"/api/imports/logs/{log_id}", headers=hr1).json()
-    assert hist["result"]["duplicate_decisions"]["5"] == "update_from_excel"
+    assert hist["result"]["duplicate_decisions"]["5"] == "pending_approval"
     assert hist["result"]["duplicate_decisions"]["4"] == "keep_existing"
-    assert len(hist["result"]["updated_records"]) == 1
+    assert hist["result"]["pending_corrections"] == 1
 
     # --- Concurrency conflict & atomic rollback check ---
     # Stage a batch with 1 new row (NV010 2026-11-14) + 1 duplicate row (r_keep)

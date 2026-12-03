@@ -203,6 +203,7 @@ export const DashboardPage: React.FC = () => {
         badge={<StatusBadge label={periodLabel} variant="info" showDot={false} />}
         actions={
           <>
+            {user.role === 'hr' && <button className="rounded-lg border px-3 py-2 text-sm" onClick={() => navigate('/timesheets?period='+selectedPeriod)}>Đối chiếu và xác nhận công</button>}
             {canFilterDepartments && (
               <div className="relative flex items-center">
                 <Building2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />

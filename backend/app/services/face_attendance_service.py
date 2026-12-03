@@ -45,7 +45,7 @@ from app.services.face_service import (
     get_face_engine,
 )
 from app.services.kiosk_auth_service import AuthenticatedKioskDevice
-from app.services.leave_service import parse_hhmm_to_minutes
+from app.services.leave_service import parse_hhmm_to_minutes, get_employee_shift_policy
 
 logger = logging.getLogger(__name__)
 
@@ -1331,7 +1331,8 @@ def process_kiosk_scan(
     pg = is_postgres_connection(conn)
     checkin_start = _parse_hhmm(policy["checkin_window_start"], (6, 0))
     checkin_end = _parse_hhmm(policy["checkin_window_end"], (13, 0))
-    checkout_earliest = _parse_hhmm(policy["checkout_earliest_time"], (12, 0))
+    shift_end = get_employee_shift_policy(conn, match.employee_id, work_date)["work_end"]
+    checkout_earliest = _parse_hhmm(shift_end, (17, 30))
     min_checkout_mins = int(policy["min_checkout_after_checkin_minutes"])
     now_time = now_local.time()
 
@@ -1876,7 +1877,7 @@ def process_kiosk_scan(
                         "title": "Chấm công ra trước mốc giờ tiêu chuẩn",
                         "message": (
                             f"Cảnh báo: Chấm công ra lúc {now_local.strftime('%H:%M')} sớm hơn mốc tiêu chuẩn "
-                            f"({policy['checkout_earliest_time']}). "
+                            f"({shift_end}). "
                             "Bản ghi đã được lưu và đang chờ HR/Manager xem xét."
                         ),
                         "review_status": "pending_review",
@@ -1936,6 +1937,14 @@ def process_kiosk_scan(
     # Step 7 (ISOLATED TRANSACTION 2): Evaluate R1–R8 & Create Warnings/Anomalies
     # Fault-isolated: ANY exception here MUST NEVER roll back or lose attendance!
     # =========================================================================
+    if full_day_leave_row or active_hourly_conflict:
+        try:
+            from app.services.daily_review import flag
+            flag(conn, match.employee_id, work_date, "leave", "Có lượt chấm trong thời gian nghỉ đã duyệt")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            logger.exception("Không gửi được cảnh báo nghỉ phép; sẽ kiểm tra lại theo ngày.")
     rule_warnings: List[Dict[str, Any]] = []
     warning_eval_status = "ok"
     try:
